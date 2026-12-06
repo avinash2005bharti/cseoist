@@ -72,6 +72,15 @@ const envSchema = z.object({
   // Afternoon: 4:00 PM IST (window close, between 4:00 PM and 4:30 PM)
   REMINDER_AFTERNOON_CRON: z.string().default(process.env.REMINDER_AFTERNOON_CRON || '0 16 * * *'),
   BYPASS_CONSIDERATION_WINDOW: z.string().optional().default('false'),
+
+  GOOGLE_SHEETS_SPREADSHEET_ID: z.string().optional().default(''),
+
+GOOGLE_SHEETS_TAB_NAME: z.string().optional().default('Sheet1'),
+
+GOOGLE_SERVICE_ACCOUNT_KEY_PATH: z
+  .string()
+  .optional()
+  .default('./secrets/google-service-account.json'),
 });
 
 const parsed = envSchema.safeParse(process.env);

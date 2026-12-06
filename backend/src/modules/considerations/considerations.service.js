@@ -13,6 +13,7 @@ import { parsePagination, buildPaginationMeta } from '../../utils/pagination.js'
 import { isEndDateGteStartDate, rangesOverlap, isWithinConsiderationWindow } from '../../utils/dates.js';
 import { emitNotification, emitRequestUpdated, emitQueueChanged } from '../../sockets/emitters.js';
 import { sendStatusNotificationEmail } from '../../utils/sendEmail.js';
+import { syncConsiderationToSheet } from './considerations.sheet.js';
 
 export const resolveStudentTG = async (student) => {
   // 1. If student already has a mentor group, ensure it matches their section
@@ -197,9 +198,20 @@ export const createConsideration = async (user, data, options = {}) => {
     }
 
     // Always notify HOD queue so HOD Dashboard counter updates in real time
-    emitQueueChanged('HOD', 'CONSIDERATION');
+emitQueueChanged('HOD', 'CONSIDERATION');
 
-    return request;
+// Sync newly submitted application to Google Sheets.
+try {
+  await syncConsiderationToSheet(request._id);
+  console.log('[Google Sheets] New consideration synced successfully.');
+} catch (error) {
+  console.error(
+    '[Google Sheets Sync Error] New consideration:',
+    error.message
+  );
+}
+
+return request;
   }
 
   // GROUP CONSIDERATION WORKFLOW
@@ -373,7 +385,22 @@ export const createConsideration = async (user, data, options = {}) => {
     emitNotification(hod._id.toString(), notif);
   }
 
-  return leaderRequest || createdRequests[0];
+ // Sync only the master request for a group application.
+const masterRequest = leaderRequest || createdRequests[0];
+
+if (masterRequest) {
+  try {
+    await syncConsiderationToSheet(masterRequest._id);
+    console.log('[Google Sheets] Group consideration synced successfully.');
+  } catch (error) {
+    console.error(
+      '[Google Sheets Sync Error] Group consideration:',
+      error.message
+    );
+  }
+}
+
+return masterRequest;
 };
 
 export const getStudentConsiderations = async (userId, query) => {
@@ -1209,9 +1236,21 @@ export const hodReview = async (id, user, { decision, remarks, approvedPeriods }
   }
 
   emitQueueChanged('HOD', 'CONSIDERATION');
-  emitQueueChanged('TG', 'CONSIDERATION');
+emitQueueChanged('TG', 'CONSIDERATION');
 
-  return request;
+// Sync HOD decision to Google Sheets (best-effort).
+// MongoDB remains the source of truth.
+try {
+  await syncConsiderationToSheet(request._id);
+  console.log('[Google Sheets] HOD decision synced successfully.');
+} catch (error) {
+  console.error(
+    '[Google Sheets Sync Error] HOD decision:',
+    error.message
+  );
+}
+
+return request;
 };
 
 export const auditGroupStudent = async (id, user, { studentId, status, remarks }) => {
