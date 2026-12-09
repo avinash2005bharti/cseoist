@@ -1,7 +1,7 @@
-import React, { useEffect, useState, lazy, Suspense } from 'react';
+import React, { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useERP } from '../../context/ERPContext.jsx';
-import { dashboardApi, considerationApi, leaveApi, masterDataApi, noticeApi, settingsApi } from '../../api';
+import { dashboardApi, considerationApi, leaveApi, masterDataApi, noticeApi, settingsApi, openGoogleSheet } from '../../api';
 import { formatSectionLabel, getSectionLetter } from '../../utils/constants.js';
 import {
   Calendar,
@@ -19,6 +19,7 @@ import {
   ChevronDown,
   FileText,
   FileSpreadsheet,
+  ExternalLink,
   Send,
   Megaphone,
   Trash2,
@@ -52,6 +53,27 @@ const getStoredRejectedIds = () => {
   }
 };
 
+const GoogleSheetsLogo = () => (
+  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" fill="#0F9D58" />
+    <path d="M14 2v6h6" fill="#87CEAB" />
+    <rect x="7" y="11" width="10" height="7" rx="0.5" fill="#E8F5E9" />
+    <line x1="7" y1="14.5" x2="17" y2="14.5" stroke="#0F9D58" strokeWidth="1" />
+    <line x1="12" y1="11" x2="12" y2="18" stroke="#0F9D58" strokeWidth="1" />
+  </svg>
+);
+
+const isConsiderationDateCurrentOrFuture = (item) => {
+  const todayIST = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const endDate = String(item?.endDate || item?.startDate || '').slice(0, 10);
+  return Boolean(endDate && endDate >= todayIST);
+};
+
 export default function HodDashboard() {
   const { currentUser, addToast, openModal } = useERP();
   const navigate = useNavigate();
@@ -59,7 +81,12 @@ export default function HodDashboard() {
   const [summary, setSummary] = useState(null);
   const [pendingConsiderations, setPendingConsiderations] = useState([]);
   const [pendingLeaves, setPendingLeaves] = useState([]);
-  const [students, setStudents] = useState([]);
+  const [queueTotals, setQueueTotals] = useState({
+    considerations: 0,
+    leaves: 0,
+    recommendedConsiderations: 0,
+    recommendedLeaves: 0,
+  });
   const [sections, setSections] = useState([]);
   const [notices, setNotices] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -75,6 +102,8 @@ export default function HodDashboard() {
   const [moveModalData, setMoveModalData] = useState(null);
   const [showSendNoticeModal, setShowSendNoticeModal] = useState(false);
   const [showTgModal, setShowTgModal] = useState(false);
+  const [showGoogleSheetsMenu, setShowGoogleSheetsMenu] = useState(false);
+  const googleSheetsMenuRef = useRef(null);
 
   // Selected Section Overview Semester (default to Semester 5 matching Screen 9)
   const [selectedSemNumber, setSelectedSemNumber] = useState(5);
@@ -107,6 +136,26 @@ export default function HodDashboard() {
   const [currentTime, setCurrentTime] = useState(() => getFormattedDateTime().time);
 
   useEffect(() => {
+    if (!showGoogleSheetsMenu) return undefined;
+
+    const handleOutsideClick = (event) => {
+      if (!googleSheetsMenuRef.current?.contains(event.target)) {
+        setShowGoogleSheetsMenu(false);
+      }
+    };
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') setShowGoogleSheetsMenu(false);
+    };
+
+    document.addEventListener('pointerdown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [showGoogleSheetsMenu]);
+
+  useEffect(() => {
     const updateTime = () => {
       const { date, time } = getFormattedDateTime();
       setCurrentDate(date);
@@ -119,14 +168,10 @@ export default function HodDashboard() {
 
   const fetchDashboardData = async () => {
     try {
-      const [sumRes, consRes, leavesRes, studentsRes, noticesRes, sectionsRes, academicYearRes] = await Promise.allSettled([
+      const [sumRes, consRes, leavesRes] = await Promise.allSettled([
         dashboardApi.getSummary(),
-        considerationApi.getHODQueue({ all: 'true' }),
-        leaveApi.getHODQueue({ all: 'true' }),
-        masterDataApi.getStudents({ all: 'true' }),
-        noticeApi.getNotices(),
-        masterDataApi.getSections(),
-        settingsApi.getAcademicYear(),
+        considerationApi.getHODQueue({ page: 1, limit: 20, status: 'ACTION_NEEDED' }),
+        leaveApi.getHODQueue({ page: 1, limit: 20, status: 'ACTION_NEEDED' }),
       ]);
 
       const rejectedIds = getStoredRejectedIds();
@@ -152,33 +197,55 @@ export default function HodDashboard() {
         return true;
       };
 
-      if (sumRes.status === 'fulfilled') setSummary(sumRes.value?.data || {});
+      if (sumRes.status === 'fulfilled') {
+        const summaryData = sumRes.value?.data || {};
+        setSummary(summaryData);
+        setQueueTotals((previous) => ({
+          ...previous,
+          recommendedConsiderations: summaryData.tgRecommendations?.considerations || 0,
+          recommendedLeaves: summaryData.tgRecommendations?.leaves || 0,
+        }));
+      }
       if (consRes.status === 'fulfilled') {
         const raw = consRes.value?.data || [];
-        setPendingConsiderations(raw.filter(isStillPending));
+        setPendingConsiderations(raw.filter(isStillPending).filter(isConsiderationDateCurrentOrFuture));
+        setQueueTotals((previous) => ({
+          ...previous,
+          considerations: consRes.value?.meta?.total ?? raw.length,
+        }));
       }
       if (leavesRes.status === 'fulfilled') {
         const raw = leavesRes.value?.data || [];
         setPendingLeaves(raw.filter(isStillPending));
-      }
-      if (studentsRes.status === 'fulfilled') {
-        setStudents(studentsRes.value?.data || []);
-      }
-      if (sectionsRes.status === 'fulfilled') {
-        setSections(sectionsRes.value?.data || []);
-      }
-      if (noticesRes.status === 'fulfilled') {
-        setNotices(noticesRes.value?.data || []);
-      }
-      if (academicYearRes.status === 'fulfilled') {
-        setAcademicYear(
-          academicYearRes.value?.data?.academicYear ||
-          academicYearRes.value?.academicYear ||
-          '2026-27'
-        );
+        setQueueTotals((previous) => ({
+          ...previous,
+          leaves: leavesRes.value?.meta?.total ?? raw.length,
+        }));
       }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const fetchDashboardReferenceData = async () => {
+    const [noticesRes, sectionsRes, academicYearRes] = await Promise.allSettled([
+      noticeApi.getNotices(),
+      masterDataApi.getSections(),
+      settingsApi.getAcademicYear(),
+    ]);
+
+    if (sectionsRes.status === 'fulfilled') {
+      setSections(sectionsRes.value?.data || []);
+    }
+    if (noticesRes.status === 'fulfilled') {
+      setNotices(noticesRes.value?.data || []);
+    }
+    if (academicYearRes.status === 'fulfilled') {
+      setAcademicYear(
+        academicYearRes.value?.data?.academicYear ||
+        academicYearRes.value?.academicYear ||
+        '2026-27'
+      );
     }
   };
 
@@ -195,21 +262,24 @@ export default function HodDashboard() {
 
   useEffect(() => {
     fetchDashboardData();
+    fetchDashboardReferenceData();
 
-    const handleQueueChange = () => fetchDashboardData();
+    let refreshTimeout;
+    const scheduleDashboardRefresh = () => {
+      clearTimeout(refreshTimeout);
+      refreshTimeout = setTimeout(fetchDashboardData, 250);
+    };
     const handleSectionChange = (e) => {
-      fetchDashboardData();
+      scheduleDashboardRefresh();
+      fetchDashboardReferenceData();
       if (e?.detail?.semester) {
         setSelectedSemNumber(Number(e.detail.semester));
       }
     };
-    window.addEventListener('campusflow_queue_changed', handleQueueChange);
+    window.addEventListener('campusflow_queue_changed', scheduleDashboardRefresh);
     window.addEventListener('campusflow_sections_changed', handleSectionChange);
 
-    // Live real-time polling every 6 seconds to guarantee fresh queue counters and section updates
-    const pollInterval = setInterval(() => {
-      fetchDashboardData();
-    }, 6000);
+    const pollInterval = setInterval(fetchDashboardData, 60000);
 
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('open_ledger') === 'true') {
@@ -217,8 +287,9 @@ export default function HodDashboard() {
     }
 
     return () => {
-      window.removeEventListener('campusflow_queue_changed', handleQueueChange);
+      window.removeEventListener('campusflow_queue_changed', scheduleDashboardRefresh);
       window.removeEventListener('campusflow_sections_changed', handleSectionChange);
+      clearTimeout(refreshTimeout);
       clearInterval(pollInterval);
     };
   }, []);
@@ -226,12 +297,6 @@ export default function HodDashboard() {
   const isAllSemesters = selectedSemNumber === 'ALL' || selectedSemNumber === 'All Semesters';
 
   const availableSemesters = [1, 2, 3, 4, 5, 6, 7, 8];
-
-  const realAcademicYears = [...new Set(
-    students
-      .map((student) => student.mentorGroup?.academicYear)
-      .filter(Boolean)
-  )].sort();
 
   useEffect(() => {
     if (selectedSemNumber === null && sections.length > 0) {
@@ -266,17 +331,20 @@ export default function HodDashboard() {
 
   const getSectionStudentCount = (section) => {
     const sectionLetter = getSectionLetter(section);
-    return students.filter((s) => {
-      const sectionId = s.section?._id || s.section;
-      const studentSemester = Number(s.semester ?? s.section?.semester);
-      const sameSectionDocument =
-        String(sectionId) === String(section._id) &&
-        studentSemester === Number(section.semester);
-      const sameSemesterAndLetter =
-        studentSemester === Number(section.semester) &&
-        getSectionLetter(s.section) === sectionLetter;
-      return sameSectionDocument || sameSemesterAndLetter;
-    }).length;
+    const sectionCounts = summary?.sectionStudentCounts || [];
+    const directMatch = sectionCounts.find(
+      (entry) =>
+        String(entry._id.section) === String(section._id) &&
+        Number(entry._id.semester) === Number(section.semester)
+    );
+    if (directMatch) return directMatch.count;
+
+    return sectionCounts
+      .filter((entry) =>
+        Number(entry._id.semester) === Number(section.semester) &&
+        getSectionLetter({ code: entry._id.sectionCode, name: entry._id.sectionName }) === sectionLetter
+      )
+      .reduce((count, entry) => count + entry.count, 0);
   };
 
   const [hoveredSem, setHoveredSem] = useState(null);
@@ -291,35 +359,35 @@ export default function HodDashboard() {
   const visibleSectionKeys = new Set(
     visibleSections.map((section) => `${section.semester}:${getSectionLetter(section)}`)
   );
-  const studentBackedSections = students.reduce((fallbackSections, student) => {
-    const semester = Number(student.semester || student.section?.semester);
-    const letter = getSectionLetter(student.section);
-    if (!semester || !letter || (!isAllSemesters && semester !== Number(selectedSemNumber))) {
-      return fallbackSections;
-    }
-
+  const studentBackedSectionCounts = new Map();
+  (summary?.sectionStudentCounts || []).forEach((entry) => {
+    const semester = Number(entry._id.semester);
+    const letter = getSectionLetter({
+      code: entry._id.sectionCode,
+      name: entry._id.sectionName,
+    });
+    if (!semester || !letter || (!isAllSemesters && semester !== Number(selectedSemNumber))) return;
     const key = `${semester}:${letter}`;
-    if (visibleSectionKeys.has(key)) return fallbackSections;
-
-    const existing = fallbackSections.find((section) => section._fallbackKey === key);
-    if (existing) {
-      existing.studentCount += 1;
-      return fallbackSections;
-    }
-
-    fallbackSections.push({
+    if (visibleSectionKeys.has(key)) return;
+    studentBackedSectionCounts.set(
+      key,
+      (studentBackedSectionCounts.get(key) || 0) + entry.count
+    );
+  });
+  const studentBackedSections = [...studentBackedSectionCounts.entries()].map(([key, count]) => {
+    const [semester, letter] = key.split(':');
+    return {
       _id: `student-backed-${key}`,
       _fallbackKey: key,
-      semester,
-      year: Math.ceil(semester / 2),
+      semester: Number(semester),
+      year: Math.ceil(Number(semester) / 2),
       name: `Section ${letter}`,
       code: `CSE-${letter}-SEM${semester}`,
       capacity: 90,
-      studentCount: 1,
+      studentCount: count,
       isStudentBacked: true,
-    });
-    return fallbackSections;
-  }, []);
+    };
+  });
 
   const sectionsWithStudentFallbacks = [...visibleSections, ...studentBackedSections];
 
@@ -340,7 +408,7 @@ export default function HodDashboard() {
   };
 
   // Real semester distribution calculation based strictly on enrolled students in the database
-  const totalStudents = students.length;
+  const totalStudents = summary?.totalStudents || 0;
   const semesterColors = [
     { sem: 1, label: '1st Sem', color: '#4F46E5', barColor: '#4F46E5' },
     { sem: 2, label: '2nd Sem', color: '#06B6D4', barColor: '#06B6D4' },
@@ -353,13 +421,14 @@ export default function HodDashboard() {
   ];
 
   const semDistribution = semesterColors.map((sc) => {
-    const realCount = students.filter(
-      (s) => Number(s.semester || s.section?.semester) === sc.sem
-    ).length;
+    const semesterRecord = summary?.semesterDistribution?.find(
+      (entry) => Number(entry._id) === sc.sem
+    );
+    const realCount = semesterRecord?.count || 0;
     return { ...sc, count: realCount };
   });
 
-  const totalCohortStudents = semDistribution.reduce((acc, curr) => acc + curr.count, 0) || students.length;
+  const totalCohortStudents = semDistribution.reduce((acc, curr) => acc + curr.count, 0) || totalStudents;
 
   const semDistributionWithPct = semDistribution.map((sc) => ({
     ...sc,
@@ -384,8 +453,8 @@ export default function HodDashboard() {
 
   const hoveredSemData = semDistributionWithPct.find((item) => item.sem === hoveredSem);
 
-  const pendingConsCount = pendingConsiderations.length;
-  const pendingLeavesCount = pendingLeaves.length;
+  const pendingConsCount = queueTotals.considerations;
+  const pendingLeavesCount = queueTotals.leaves;
   const totalPendingApprovals = pendingConsCount + pendingLeavesCount;
 
   // TG Recommendations awaiting HOD sign-off
@@ -398,7 +467,8 @@ export default function HodDashboard() {
 
   const tgRecommendedConsiderations = pendingConsiderations.filter(isTgRecommended);
   const tgRecommendedLeaves = pendingLeaves.filter(isTgRecommended);
-  const totalTgRecommendations = tgRecommendedConsiderations.length + tgRecommendedLeaves.length;
+  const totalTgRecommendations =
+    queueTotals.recommendedConsiderations + queueTotals.recommendedLeaves;
 
   const sectionsToDisplay = sectionsWithStudentFallbacks;
 
@@ -410,7 +480,7 @@ export default function HodDashboard() {
             ======================================================================= */}
         <section className="hod-hero-grid">
           {/* Left Card: Office badge, Greeting & Action buttons */}
-          <div className="hod-card flex p-4 sm:p-8 flex-col justify-between gap-5 sm:gap-6 min-w-0 max-w-full">
+          <div className="hod-card hod-dashboard-greeting-card flex p-4 sm:p-8 flex-col justify-between gap-5 sm:gap-6 min-w-0 max-w-full">
             <div>
               <span className="font-bold rounded-md bg-[#EEF2FF] text-[#1D4ED8] text-xs inline-flex px-3 py-1.5 items-center gap-2 border border-[#DBEAFE]">
                 <Building2 className="size-3.5 text-[#2563EB]" />
@@ -422,6 +492,47 @@ export default function HodDashboard() {
               <p className="text-[#64748B] text-sm sm:text-base mt-2.5 font-normal">
                 Here's what's happening in your CSE department today.
               </p>
+            </div>
+
+            <div className="hod-google-sheets-menu" ref={googleSheetsMenuRef}>
+              <button
+                type="button"
+                className="hod-google-sheets-trigger"
+                aria-controls="hod-google-sheets-popover"
+                aria-expanded={showGoogleSheetsMenu}
+                onClick={() => setShowGoogleSheetsMenu((open) => !open)}
+              >
+                <GoogleSheetsLogo />
+                <span>Live Sheet</span>
+              </button>
+
+              {showGoogleSheetsMenu && (
+                <div id="hod-google-sheets-popover" className="hod-google-sheets-popover" aria-label="Google Sheets">
+                  <p className="hod-google-sheets-popover-title">Open live spreadsheet</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGoogleSheetsMenu(false);
+                      openGoogleSheet('considerations');
+                    }}
+                  >
+                    <GoogleSheetsLogo />
+                    <span>Consideration Sheets</span>
+                    <ExternalLink className="ml-auto size-3.5 text-slate-400" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGoogleSheetsMenu(false);
+                      openGoogleSheet('leaves');
+                    }}
+                  >
+                    <GoogleSheetsLogo />
+                    <span>Leave Sheets</span>
+                    <ExternalLink className="ml-auto size-3.5 text-slate-400" />
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Desktop Action Controls (Screen 9) */}
@@ -586,7 +697,7 @@ export default function HodDashboard() {
               {totalTgRecommendations}
             </p>
             <p className="text-[#64748B] text-xs mt-1.5 truncate">
-              {tgRecommendedConsiderations.length} Cons • {tgRecommendedLeaves.length} Leaves
+              {queueTotals.recommendedConsiderations} Cons • {queueTotals.recommendedLeaves} Leaves
             </p>
           </div>
 
@@ -1137,6 +1248,7 @@ export default function HodDashboard() {
         {showPendingModal && (
           <PendingApprovalsModal
             pendingRequests={[...pendingConsiderations, ...pendingLeaves]}
+            totalCount={totalPendingApprovals}
             onClose={() => setShowPendingModal(false)}
             onGoToRequestsCentral={(item) => {
               setShowPendingModal(false);
@@ -1180,6 +1292,7 @@ export default function HodDashboard() {
           />
         )}
       </Suspense>
+
     </div>
   );
 }

@@ -9,11 +9,52 @@ import Notification from '../../models/Notification.js';
 import AuditLog from '../../models/AuditLog.js';
 import SystemSetting from '../../models/SystemSetting.js';
 import ApiError from '../../utils/ApiError.js';
+import { captureClassSnapshot } from '../../utils/classSnapshot.js';
 import { parsePagination, buildPaginationMeta } from '../../utils/pagination.js';
-import { isEndDateGteStartDate, rangesOverlap, isWithinConsiderationWindow } from '../../utils/dates.js';
+import { getTodayIST, isEndDateGteStartDate, rangesOverlap, isWithinConsiderationWindow } from '../../utils/dates.js';
 import { emitNotification, emitRequestUpdated, emitQueueChanged } from '../../sockets/emitters.js';
 import { sendStatusNotificationEmail } from '../../utils/sendEmail.js';
 import { syncConsiderationToSheet } from './considerations.sheet.js';
+
+const EXPIRED_CONSIDERATION_STATUSES = ['PENDING', 'RECOMMENDED_BY_TG', 'APPLIED'];
+const EXPIRY_REMARKS = 'Automatically rejected because the consideration date passed without an HOD decision.';
+
+export const rejectOverdueConsiderations = async (today = getTodayIST(), now = new Date()) => {
+  const filter = {
+    status: { $in: EXPIRED_CONSIDERATION_STATUSES },
+    endDate: { $lt: today },
+    'hodReview.decision': { $nin: ['APPROVE', 'APPROVED', 'REJECT', 'REJECTED'] },
+  };
+  const overdueRequest = await ConsiderationRequest.exists(filter);
+  if (!overdueRequest) return 0;
+
+  const result = await ConsiderationRequest.updateMany(
+    filter,
+    {
+      $set: {
+        status: 'REJECTED',
+        'hodReview.remarks': EXPIRY_REMARKS,
+        'hodReview.reviewedAt': now,
+      },
+      $push: {
+        history: {
+          status: 'REJECTED',
+          actor: null,
+          actorRole: 'SYSTEM',
+          remarks: EXPIRY_REMARKS,
+          at: now,
+          via: 'AUTO_EXPIRY',
+        },
+      },
+    }
+  );
+  const rejectedCount = result.modifiedCount || 0;
+  if (rejectedCount > 0) {
+    emitQueueChanged('HOD', 'CONSIDERATION_AUTO_EXPIRY');
+    emitQueueChanged('TG', 'CONSIDERATION_AUTO_EXPIRY');
+  }
+  return rejectedCount;
+};
 
 export const resolveStudentTG = async (student) => {
   // 1. If student already has a mentor group, ensure it matches their section
@@ -128,6 +169,7 @@ export const createConsideration = async (user, data, options = {}) => {
     const now = new Date();
     const request = await ConsiderationRequest.create({
       student: student._id,
+      classSnapshot: await captureClassSnapshot(student),
       tg: tgTeacherId,
       eventTitle: data.eventTitle,
       eventType: data.eventType,
@@ -294,6 +336,7 @@ return request;
 
     const secRequest = await ConsiderationRequest.create({
       student: sectionRepresentative._id,
+      classSnapshot: await captureClassSnapshot(sectionRepresentative),
       tg: bucket.tgTeacherId,
       eventTitle: data.eventTitle,
       eventType: data.eventType,
@@ -385,22 +428,19 @@ return request;
     emitNotification(hod._id.toString(), notif);
   }
 
- // Sync only the master request for a group application.
-const masterRequest = leaderRequest || createdRequests[0];
-
-if (masterRequest) {
-  try {
-    await syncConsiderationToSheet(masterRequest._id);
-    console.log('[Google Sheets] Group consideration synced successfully.');
-  } catch (error) {
-    console.error(
-      '[Google Sheets Sync Error] Group consideration:',
-      error.message
-    );
+  for (const groupRequest of createdRequests) {
+    try {
+      await syncConsiderationToSheet(groupRequest._id);
+      console.log(`[Google Sheets] Group consideration ${groupRequest._id} synced successfully.`);
+    } catch (error) {
+      console.error(
+        '[Google Sheets Sync Error] Group consideration:',
+        error.message
+      );
+    }
   }
-}
 
-return masterRequest;
+  return leaderRequest || createdRequests[0];
 };
 
 export const getStudentConsiderations = async (userId, query) => {
@@ -427,62 +467,84 @@ export const getStudentConsiderations = async (userId, query) => {
     }
   }
 
-  const [rawRequests, total] = await Promise.all([
-    ConsiderationRequest.find(filter)
-      .populate('tg', 'designation employeeId')
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
+  const [result] = await ConsiderationRequest.aggregate([
+    { $match: filter },
+    { $sort: { createdAt: -1, _id: -1 } },
+    {
+      $group: {
+        _id: {
+          groupId: {
+            $cond: [
+              { $and: [{ $eq: ['$isGroup', true] }, { $ne: ['$groupId', null] }] },
+              '$groupId',
+              null,
+            ],
+          },
+          requestId: {
+            $cond: [
+              { $and: [{ $eq: ['$isGroup', true] }, { $ne: ['$groupId', null] }] },
+              null,
+              '$_id',
+            ],
+          },
+        },
+        request: { $first: '$$ROOT' },
+      },
+    },
+    { $sort: { 'request.createdAt': -1, 'request._id': -1 } },
+    {
+      $facet: {
+        data: [
+          { $skip: skip },
+          { $limit: limit },
+          { $replaceRoot: { newRoot: '$request' } },
         ],
-      })
-      .populate({
-        path: 'groupMembers',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate({
-        path: 'sectionStudents',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate({
-        path: 'groupLeader',
-        populate: [{ path: 'user', select: 'name email' }],
-      })
-      .populate({
-        path: 'studentAudits.student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate('studentAudits.auditedBy', 'name role')
-      .skip(skip)
-      .limit(limit)
-      .sort({ createdAt: -1 }),
-    ConsiderationRequest.countDocuments(filter),
+        count: [{ $count: 'total' }],
+      },
+    },
   ]);
-
-  // Deduplicate by groupId so each group consideration appears once
-  const seenGroupIds = new Set();
-  const requests = [];
-  for (const req of rawRequests) {
-    if (req.isGroup && req.groupId) {
-      if (seenGroupIds.has(req.groupId)) continue;
-      seenGroupIds.add(req.groupId);
-    }
-    requests.push(req);
-  }
+  const rawRequests = result?.data || [];
+  const total = result?.count?.[0]?.total || 0;
+  const requests = await ConsiderationRequest.populate(rawRequests, [
+    { path: 'tg', select: 'designation employeeId' },
+    {
+      path: 'student',
+      populate: [
+        { path: 'user', select: 'name email phone' },
+        { path: 'section', select: 'name code year semester' },
+      ],
+    },
+    {
+      path: 'groupMembers',
+      populate: [
+        { path: 'user', select: 'name email phone' },
+        { path: 'section', select: 'name code year semester' },
+      ],
+    },
+    {
+      path: 'sectionStudents',
+      populate: [
+        { path: 'user', select: 'name email phone' },
+        { path: 'section', select: 'name code year semester' },
+      ],
+    },
+    {
+      path: 'groupLeader',
+      populate: [{ path: 'user', select: 'name email' }],
+    },
+    {
+      path: 'studentAudits.student',
+      populate: [
+        { path: 'user', select: 'name email phone' },
+        { path: 'section', select: 'name code year semester' },
+      ],
+    },
+    { path: 'studentAudits.auditedBy', select: 'name role' },
+  ]);
 
   return {
     requests,
-    meta: buildPaginationMeta(requests.length, page, limit),
+    meta: buildPaginationMeta(total, page, limit),
   };
 };
 
@@ -504,10 +566,9 @@ export const getTGQueue = async (user, query) => {
     };
   }
 
-  const myStudents = await Student.find({
+  const myStudentIds = await Student.distinct('_id', {
     section: { $in: mySectionIds },
-  }).select('_id');
-  const myStudentIds = myStudents.map((s) => s._id);
+  });
 
   const filter = {
     $or: [
@@ -570,6 +631,7 @@ export const getTGQueue = async (user, query) => {
 };
 
 export const getHODQueue = async (query = {}, user = null) => {
+  await rejectOverdueConsiderations();
   const { page, limit, skip } = parsePagination(query);
   const conditions = [];
 
@@ -613,8 +675,8 @@ export const getHODQueue = async (query = {}, user = null) => {
   }
 
   if (targetDepartment) {
-    const deptStudents = await Student.find({ department: targetDepartment }).select('_id');
-    conditions.push({ student: { $in: deptStudents.map((s) => s._id) } });
+    const deptStudentIds = await Student.distinct('_id', { department: targetDepartment });
+    conditions.push({ student: { $in: deptStudentIds } });
   }
 
   const filter = conditions.length > 0 ? { $and: conditions } : {};
@@ -674,6 +736,7 @@ export const getHODQueue = async (query = {}, user = null) => {
 };
 
 export const getTGRecommendationsHistory = async (query = {}, user = null) => {
+  await rejectOverdueConsiderations();
   const { page, limit, skip } = parsePagination(query);
   const conditions = [];
 
@@ -695,8 +758,8 @@ export const getTGRecommendationsHistory = async (query = {}, user = null) => {
   }
 
   if (targetDepartment) {
-    const deptStudents = await Student.find({ department: targetDepartment }).select('_id');
-    conditions.push({ student: { $in: deptStudents.map((s) => s._id) } });
+    const deptStudentIds = await Student.distinct('_id', { department: targetDepartment });
+    conditions.push({ student: { $in: deptStudentIds } });
   }
 
   // Must have TG recommendation / approval (strictly excludes pending items not approved by TG, or items rejected by TG)
@@ -901,6 +964,11 @@ export const cancelConsideration = async (id, user) => {
     via: 'MANUAL',
   });
   await request.save();
+  try {
+    await syncConsiderationToSheet(request._id);
+  } catch (error) {
+    console.error('[Google Sheets Sync Error] Cancelled consideration:', error.message);
+  }
 
   await AuditLog.create({
     actor: user._id,
@@ -969,6 +1037,11 @@ export const tgReview = async (id, user, { decision, remarks }) => {
     via: 'MANUAL',
   });
   await request.save();
+  try {
+    await syncConsiderationToSheet(request._id);
+  } catch (error) {
+    console.error('[Google Sheets Sync Error] TG-reviewed consideration:', error.message);
+  }
 
   await AuditLog.create({
     actor: user._id,

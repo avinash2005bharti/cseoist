@@ -8,6 +8,7 @@ import {
 import {
   EmptyState,
   Badge,
+  PaginationControls,
 } from '../../components/common';
 import {
   Calendar,
@@ -77,6 +78,7 @@ export default function HodLeaves() {
   const [activeRoleTab, setActiveRoleTab] = useState('ALL'); // 'ALL' | 'STUDENT' | 'TEACHER'
   const [filterMode, setFilterMode] = useState('ACTION_NEEDED'); // 'ACTION_NEEDED' | 'ALL' | 'APPROVED' | 'REJECTED'
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [semesterFilter, setSemesterFilter] = useState('ALL');
   const [sectionFilter, setSectionFilter] = useState('ALL');
   const [sections, setSections] = useState([]);
@@ -96,18 +98,25 @@ export default function HodLeaves() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedSanction, setSelectedSanction] = useState(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [pagination, setPagination] = useState(null);
+  const [loadError, setLoadError] = useState('');
 
   const fetchData = async () => {
     setLoading(true);
+    setLoadError('');
     try {
-      const [res, secRes] = await Promise.allSettled([
-        leaveApi.getHODQueue({ all: true }),
-        masterDataApi.getSections(),
-      ]);
-      const raw = res.status === 'fulfilled' ? res.value?.data || [] : [];
-      if (secRes.status === 'fulfilled') {
-        setSections(Array.isArray(secRes.value?.data) ? secRes.value.data : []);
-      }
+      const res = await leaveApi.getHODQueue({
+        page,
+        limit: pageSize,
+        status: filterMode,
+        roleFilter: activeRoleTab,
+        ...(semesterFilter !== 'ALL' ? { semester: semesterFilter } : {}),
+        ...(sectionFilter !== 'ALL' ? { section: sectionFilter } : {}),
+        ...(debouncedSearch ? { search: debouncedSearch } : {}),
+      });
+      const raw = res?.data || [];
       const rejectedList = getStoredRejectedIds();
       const normalized = raw.map((item) => {
         if (rejectedList.includes(item._id)) {
@@ -124,6 +133,9 @@ export default function HodLeaves() {
         return item;
       });
       setItems(normalized);
+      setPagination(res?.meta || null);
+    } catch (error) {
+      setLoadError(error?.message || 'Failed to load leave applications.');
     } finally {
       setLoading(false);
     }
@@ -137,7 +149,27 @@ export default function HodLeaves() {
     return () => {
       window.removeEventListener('campusflow_queue_changed', handleQueueChange);
     };
+  }, [page, pageSize, filterMode, activeRoleTab, debouncedSearch, semesterFilter, sectionFilter]);
+
+  useEffect(() => {
+    let active = true;
+    masterDataApi.getSections().then((res) => {
+      if (active) setSections(Array.isArray(res?.data) ? res.data : []);
+    }).catch((error) => {
+      if (active) setLoadError(error?.message || 'Failed to load sections.');
+    });
+    return () => {
+      active = false;
+    };
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   // Update real-time clock
   useEffect(() => {
@@ -459,31 +491,35 @@ export default function HodLeaves() {
       {/* Screen 21 / 22 Horizontal Category Filter Tabs */}
       <div className="hod-tabs-track">
         {[
-          { id: 'ALL', label: 'All Leaves', count: items.length },
+          {
+            id: 'ALL',
+            label: 'All Leaves',
+            count: activeRoleTab === 'ALL' && filterMode === 'ALL' ? pagination?.total : null,
+          },
           {
             id: 'ACTION_NEEDED',
-            label: 'Action Needed',
-            count: items.filter((i) => isActionNeeded(i)).length,
+            label: 'Awaiting HOD Sign-off',
+            count: activeRoleTab === 'ALL' && filterMode === 'ACTION_NEEDED' ? pagination?.total : null,
           },
           {
             id: 'APPROVED',
             label: 'Approved',
-            count: items.filter((i) => isApproved(i)).length,
+            count: activeRoleTab === 'ALL' && filterMode === 'APPROVED' ? pagination?.total : null,
           },
           {
             id: 'REJECTED',
             label: 'Declined',
-            count: items.filter((i) => isRejected(i)).length,
+            count: activeRoleTab === 'ALL' && filterMode === 'REJECTED' ? pagination?.total : null,
           },
           {
             id: 'STUDENT',
             label: 'Student Leaves',
-            count: items.filter((i) => i.applicantRole === 'STUDENT').length,
+            count: activeRoleTab === 'STUDENT' ? pagination?.total : null,
           },
           {
             id: 'TEACHER',
             label: 'Faculty Leaves',
-            count: items.filter((i) => i.applicantRole === 'TEACHER').length,
+            count: activeRoleTab === 'TEACHER' ? pagination?.total : null,
           },
         ].map((tab) => {
           const isActive =
@@ -499,6 +535,7 @@ export default function HodLeaves() {
               key={tab.id}
               type="button"
               onClick={() => {
+                setPage(1);
                 if (tab.id === 'STUDENT' || tab.id === 'TEACHER') {
                   setActiveRoleTab(tab.id);
                   setFilterMode('ALL');
@@ -513,9 +550,9 @@ export default function HodLeaves() {
               className={`hod-tab-btn ${isActive ? 'active' : ''}`}
             >
               <span>{tab.label}</span>
-              <span className="hod-tab-count">
-                {tab.count}
-              </span>
+              {tab.count !== null && tab.count !== undefined && (
+                <span className="hod-tab-count">{tab.count}</span>
+              )}
             </button>
           );
         })}
@@ -551,7 +588,10 @@ export default function HodLeaves() {
           </label>
           <select
             value={semesterFilter}
-            onChange={(e) => setSemesterFilter(e.target.value)}
+            onChange={(e) => {
+              setSemesterFilter(e.target.value);
+              setPage(1);
+            }}
             className="hod-filter-select-box"
           >
             <option value="ALL">All Semesters</option>
@@ -570,7 +610,10 @@ export default function HodLeaves() {
           </label>
           <select
             value={sectionFilter}
-            onChange={(e) => setSectionFilter(e.target.value)}
+            onChange={(e) => {
+              setSectionFilter(e.target.value);
+              setPage(1);
+            }}
             className="hod-filter-select-box"
           >
             <option value="ALL">All Sections</option>
@@ -592,6 +635,7 @@ export default function HodLeaves() {
               setSectionFilter('ALL');
               setFilterMode('ACTION_NEEDED');
               setActiveRoleTab('ALL');
+              setPage(1);
             }}
             className="text-xs font-bold text-slate-500 hover:text-slate-800 px-2 py-1.5 rounded-lg hover:bg-slate-100 transition-colors shrink-0"
           >
@@ -602,6 +646,11 @@ export default function HodLeaves() {
 
       {/* Applications Cards List matching Screen 21 & 22 */}
       <div className="hod-apps-list">
+        {loadError && (
+          <div role="alert" className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            {loadError}
+          </div>
+        )}
         {loading ? (
           <div className="p-12 text-center text-xs text-slate-400 bg-white rounded-2xl border border-slate-200">
             Loading leave applications...
@@ -801,6 +850,18 @@ export default function HodLeaves() {
             );
           })
         )}
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white">
+        <PaginationControls
+          meta={pagination}
+          loading={loading}
+          onPageChange={setPage}
+          onLimitChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
       </div>
 
       {/* Screen 7 Desktop Right-slide Drawer & Screen 8 Mobile Bottom Sheet */}

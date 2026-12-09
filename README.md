@@ -236,6 +236,25 @@ Backend configuration is documented in [backend/.env.example](backend/.env.examp
 
 Never commit `.env` files, API keys, JWT secrets, database credentials, or private VAPID keys.
 
+### Google Sheets sync
+
+See [Google Sheets setup and sync](./GOOGLE_SHEETS_SETUP.md) for credential rotation, spreadsheet sharing, backfill, and troubleshooting steps.
+
+Set the spreadsheet IDs and choose `GOOGLE_SHEETS_AUTH_MODE=application-default` for local Google user credentials or `service-account` for an allowed service-account JSON key. The existing `GOOGLE_SHEETS_SPREADSHEET_ID` remains a fallback for the consideration spreadsheet. See the setup guide for authentication, access-sharing, and backfill steps.
+
+The consideration spreadsheet's `All Sections` overview and class tabs named with Roman semester and section (for example, `V-A` or `VII-B`) show only HOD-approved requests that cover the current date in IST. Date tabs keep approved requests for each requested event date, with rows grouped under semester/section headings; multi-day requests appear on every relevant date tab. Section and date tabs retain the semester and section captured at submission, so promotion affects new requests without moving past ones. Current-day tabs refresh after syncs and nightly at 12:01 AM IST.
+
+Leave spreadsheets continue to use an `All Sections` overview, class tabs, and date tabs for their leave records.
+
+To copy existing database records into the overview, class, and date tabs, configure at least one spreadsheet ID and the service-account file, then run. Any configured spreadsheet is backfilled; an unconfigured spreadsheet type is skipped:
+
+```bash
+cd backend
+npm run sync:google-sheets
+```
+
+The backfill leaves existing `Sheet1` tabs intact as archives. Older records without a saved class snapshot are assigned using the student's current class because their original section is not stored.
+
 ## Testing and verification
 
 From the repository root:

@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useERP } from '../../context/ERPContext.jsx';
-import { considerationApi, leaveApi, reportApi, masterDataApi } from '../../api';
+import { considerationApi, leaveApi, reportApi, masterDataApi, openGoogleSheet } from '../../api';
 import OfficialClearancesLedgerModal from '../../components/modals/OfficialClearancesLedgerModal.jsx';
 import FormalApplicationModal from '../../components/modals/FormalApplicationModal.jsx';
 import PrintClearanceReportModal from '../../components/modals/PrintClearanceReportModal.jsx';
@@ -830,15 +830,9 @@ export default function HodTgRecommendations() {
           {/* Google Live Sheet */}
           <button
             type="button"
-            onClick={() =>
-              addToast(
-                'Google Live Sheet',
-                'Connecting to institutional Google Sheet ledger synchronization...',
-                'info'
-              )
-            }
+            onClick={() => openGoogleSheet('considerations')}
             className="hod-toolbar-btn"
-            title="Synchronize with institutional Google Live Sheet"
+            title="Open the consideration Google Sheet"
           >
             <GoogleSheetsLogo />
             <span>Live Sheet</span>

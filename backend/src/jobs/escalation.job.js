@@ -21,6 +21,7 @@ export const runEscalationScan = async (mockClock = null) => {
     const { emitNotification, emitQueueChanged } = await import('../sockets/emitters.js');
     const { getTodayIST } = await import('../utils/dates.js');
     const { acquireDistributedLock, releaseDistributedLock } = await import('../utils/distributedLock.js');
+    const { rejectOverdueConsiderations } = await import('../modules/considerations/considerations.service.js');
 
     // FLAW-BKD-04: Prevent multi-instance / clustered duplicate execution
     if (!mockClock) {
@@ -35,6 +36,15 @@ export const runEscalationScan = async (mockClock = null) => {
     const escalationHours = env.ESCALATION_HOURS || 48;
     const thresholdTime = new Date(now.getTime() - escalationHours * 60 * 60 * 1000);
     const todayIST = getTodayIST();
+
+    try {
+      const rejectedCount = await rejectOverdueConsiderations(todayIST, now);
+      if (rejectedCount > 0) {
+        console.log(`[EscalationJob] Automatically rejected ${rejectedCount} overdue considerations.`);
+      }
+    } catch (error) {
+      console.error('[EscalationJob] Failed to reject overdue considerations:', error.message);
+    }
 
     // 1. Find all active faculty leaves approved for today
     const activeFacultyLeaves = await LeaveApplication.find({

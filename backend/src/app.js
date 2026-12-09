@@ -29,6 +29,7 @@ import { dashboardRouter, reportsRouter } from './modules/reports/reports.routes
 import importRoutes from './modules/import/import.routes.js';
 import auditRoutes from './modules/audit/audit.routes.js';
 import settingsRoutes from './modules/settings/settings.routes.js';
+import googleSheetsRoutes from './modules/googleSheets/googleSheets.routes.js';
 
 const app = express();
 
@@ -109,6 +110,7 @@ app.use('/api/v1/reports', reportsRouter);
 app.use('/api/v1/import', importRoutes);
 app.use('/api/v1/audit', auditRoutes);
 app.use('/api/v1/settings', settingsRoutes);
+app.use('/api/v1/google-sheets', googleSheetsRoutes);
 
 // Error Handling
 app.use(notFoundHandler);

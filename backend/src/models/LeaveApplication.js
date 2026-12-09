@@ -20,6 +20,11 @@ const leaveApplicationSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    classSnapshot: {
+      semester: { type: Number, min: 1, max: 8 },
+      sectionName: { type: String, trim: true, default: '' },
+      sectionCode: { type: String, trim: true, default: '' },
+    },
     teacher: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Teacher',

@@ -12,3 +12,4 @@ export {
   noticeApi,
 } from './modulesApi.js';
 export { settingsApi } from './settingsApi.js';
+export { openGoogleSheet } from './googleSheetsApi.js';

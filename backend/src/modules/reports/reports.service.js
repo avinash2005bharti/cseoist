@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import mongoose from 'mongoose';
 import ConsiderationRequest from '../../models/ConsiderationRequest.js';
 import LeaveApplication from '../../models/LeaveApplication.js';
 import Student from '../../models/Student.js';
@@ -123,8 +124,7 @@ export const getDashboardSummary = async (user) => {
     const teacherId = user.teacherId;
     const activeGroup = await MentorGroup.findOne({ tg: teacherId, isActive: true });
     const sectionId = activeGroup?.section;
-    const myStudents = sectionId ? await Student.find({ section: sectionId }).select('_id') : [];
-    const myStudentIds = myStudents.map((s) => s._id);
+    const myStudentIds = sectionId ? await Student.distinct('_id', { section: sectionId }) : [];
 
     const [
       pendingConsiderations,
@@ -156,12 +156,10 @@ export const getDashboardSummary = async (user) => {
     let studentIds = null;
     let teacherIds = null;
     if (deptId) {
-      const [deptStudents, deptTeachers] = await Promise.all([
-        Student.find({ department: deptId }).select('_id'),
-        Teacher.find({ department: deptId }).select('_id'),
+      [studentIds, teacherIds] = await Promise.all([
+        Student.distinct('_id', { department: deptId }),
+        Teacher.distinct('_id', { department: deptId }),
       ]);
-      studentIds = deptStudents.map((s) => s._id);
-      teacherIds = deptTeachers.map((t) => t._id);
     }
 
     const consFilter = (base) => {
@@ -185,32 +183,56 @@ export const getDashboardSummary = async (user) => {
       return { ...base, applicantRole: 'TEACHER' };
     };
 
-    const studentAggPipeline = [];
-    if (deptId) {
-      studentAggPipeline.push({ $match: { department: deptId } });
-    }
-    studentAggPipeline.push(
-      { $group: { _id: '$semester', count: { $sum: 1 } } },
-      { $sort: { _id: 1 } }
-    );
+    const studentAggPipeline = [
+      {
+        $match: deptId
+          ? { department: new mongoose.Types.ObjectId(deptId) }
+          : {},
+      },
+      {
+        $lookup: {
+          from: Section.collection.name,
+          localField: 'section',
+          foreignField: '_id',
+          as: 'sectionDoc',
+        },
+      },
+      { $unwind: { path: '$sectionDoc', preserveNullAndEmptyArrays: true } },
+      {
+        $group: {
+          _id: {
+            section: '$section',
+            semester: { $ifNull: ['$sectionDoc.semester', '$semester'] },
+            sectionCode: '$sectionDoc.code',
+            sectionName: '$sectionDoc.name',
+          },
+          count: { $sum: 1 },
+        },
+      },
+      { $sort: { '_id.semester': 1, '_id.sectionCode': 1 } },
+    ];
 
     const [
       pendingConsiderations,
       escalatedConsiderations,
+      tgRecommendedConsiderations,
       pendingStudentLeaves,
       escalatedLeaves,
+      tgRecommendedStudentLeaves,
       pendingFacultyLeaves,
       pendingHodLeaves,
       onLeaveTodayCount,
-      semesterAggregation,
+      sectionAggregation,
       totalStudentsCount,
       totalTeachersCount,
       totalUsersCount,
     ] = await Promise.all([
       ConsiderationRequest.countDocuments(consFilter({ status: { $in: ['RECOMMENDED_BY_TG', 'PENDING'] } })),
       ConsiderationRequest.countDocuments(consFilter({ status: 'PENDING', escalated: true })),
+      ConsiderationRequest.countDocuments(consFilter({ status: 'RECOMMENDED_BY_TG' })),
       LeaveApplication.countDocuments(studentLeaveFilter({ status: 'RECOMMENDED_BY_TG' })),
       LeaveApplication.countDocuments(studentLeaveFilter({ status: 'PENDING', escalated: true })),
+      LeaveApplication.countDocuments(studentLeaveFilter({ status: 'RECOMMENDED_BY_TG' })),
       LeaveApplication.countDocuments(teacherLeaveFilter({ status: 'PENDING' })),
       LeaveApplication.countDocuments(deptId ? { applicantRole: 'HOD', status: 'PENDING', department: deptId } : { applicantRole: 'HOD', status: 'PENDING' }),
       LeaveApplication.countDocuments(teacherLeaveFilter({
@@ -224,16 +246,32 @@ export const getDashboardSummary = async (user) => {
       User.countDocuments(deptId ? { departmentId: deptId } : {}),
     ]);
 
+    const semesterCounts = new Map();
+    const sectionStudentCounts = sectionAggregation.map(({ _id, count }) => {
+      const semester = Number(_id.semester);
+      if (Number.isFinite(semester)) {
+        semesterCounts.set(semester, (semesterCounts.get(semester) || 0) + count);
+      }
+      return { _id, count };
+    });
+
     return {
       role,
       considerationsQueue: pendingConsiderations + escalatedConsiderations,
       escalatedConsiderations,
+      tgRecommendations: {
+        considerations: tgRecommendedConsiderations,
+        leaves: tgRecommendedStudentLeaves,
+      },
       studentLeavesQueue: pendingStudentLeaves + escalatedLeaves,
       escalatedLeaves,
       facultyLeavesQueue: pendingFacultyLeaves,
       hodLeavesQueue: pendingHodLeaves,
       facultyOnLeaveToday: onLeaveTodayCount,
-      semesterDistribution: semesterAggregation,
+      semesterDistribution: [...semesterCounts.entries()]
+        .sort(([semesterA], [semesterB]) => semesterA - semesterB)
+        .map(([_id, count]) => ({ _id, count })),
+      sectionStudentCounts,
       totalStudents: totalStudentsCount,
       totalTeachers: totalTeachersCount,
       totalUsers: totalUsersCount,
@@ -359,10 +397,10 @@ export const getConsiderationsReport = async (query = {}, user = null) => {
     if (!user.departmentId) {
       filter.student = null;
     } else {
-      const departmentStudents = await Student.find({
+      const departmentStudentIds = await Student.distinct('_id', {
         department: user.departmentId,
-      }).select('_id');
-      filter.student = { $in: departmentStudents.map((student) => student._id) };
+      });
+      filter.student = { $in: departmentStudentIds };
     }
   } else if (user && user.role !== 'HOD' && user.role !== 'ADMIN') {
     const myGroups = await MentorGroup.find({
@@ -377,14 +415,13 @@ export const getConsiderationsReport = async (query = {}, user = null) => {
       }
     });
 
-    const myStudents = await Student.find({
+    const myStudentIds = await Student.distinct('_id', {
       $or: [
         { _id: { $in: myExplicitStudentIds } },
         { mentorGroup: { $in: myGroups.map((g) => g._id) } },
         ...(mySectionIds.length > 0 ? [{ section: { $in: mySectionIds } }] : []),
       ],
-    }).select('_id');
-    const myStudentIds = myStudents.map((s) => s._id);
+    });
 
     if (myStudentIds.length > 0) {
       filter.$or = [
@@ -469,14 +506,13 @@ export const getLeavesReport = async (query = {}, user = null) => {
       }
     });
 
-    const myStudents = await Student.find({
+    const myStudentIds = await Student.distinct('_id', {
       $or: [
         { _id: { $in: myExplicitStudentIds } },
         { mentorGroup: { $in: myGroups.map((g) => g._id) } },
         ...(mySectionIds.length > 0 ? [{ section: { $in: mySectionIds } }] : []),
       ],
-    }).select('_id');
-    const myStudentIds = myStudents.map((s) => s._id);
+    });
 
     if (myStudentIds.length > 0) {
       filter.student = { $in: myStudentIds };

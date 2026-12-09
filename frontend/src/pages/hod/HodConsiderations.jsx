@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useERP } from '../../context/ERPContext.jsx';
-import { considerationApi, leaveApi, reportApi, masterDataApi } from '../../api';
+import { considerationApi, leaveApi, reportApi, masterDataApi, openGoogleSheet } from '../../api';
 import OfficialClearancesLedgerModal from '../../components/modals/OfficialClearancesLedgerModal.jsx';
 import FormalApplicationModal from '../../components/modals/FormalApplicationModal.jsx';
 import PrintClearanceReportModal from '../../components/modals/PrintClearanceReportModal.jsx';
@@ -158,7 +158,7 @@ export default function HodConsiderations() {
 
   // Active Tab Filter:
   // 'ALL' | 'AWAITING_HOD' | 'BYPASS_QUEUE' | 'LEAVES' | 'CONSIDERATIONS' | 'CLEARED'
-  const [activeTab, setActiveTab] = useState('ALL');
+  const [activeTab, setActiveTab] = useState('AWAITING_HOD');
   const [semesterFilter, setSemesterFilter] = useState('ALL');
   const [sectionFilter, setSectionFilter] = useState('ALL');
   const [sections, setSections] = useState([]);
@@ -715,15 +715,9 @@ export default function HodConsiderations() {
           {/* Google Live Sheet */}
           <button
             type="button"
-            onClick={() =>
-              addToast(
-                'Google Live Sheet',
-                'Connecting to institutional Google Sheet ledger synchronization...',
-                'info'
-              )
-            }
+            onClick={() => openGoogleSheet('considerations')}
             className="hod-toolbar-btn"
-            title="Synchronize with institutional Google Live Sheet"
+            title="Open the consideration Google Sheet"
           >
             <GoogleSheetsLogo />
             <span>Live Sheet</span>

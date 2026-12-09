@@ -15,20 +15,31 @@ const credentialsPath = path.resolve(
   env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH
 );
 
-if (!env.GOOGLE_SHEETS_SPREADSHEET_ID) {
-  throw new Error('GOOGLE_SHEETS_SPREADSHEET_ID is missing in backend/.env');
+const authOptions = {
+  scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+};
+
+if (env.GOOGLE_SHEETS_AUTH_MODE === 'service-account') {
+  authOptions.keyFile = credentialsPath;
 }
 
-const auth = new google.auth.GoogleAuth({
-  keyFile: credentialsPath,
-  scopes: ['https://www.googleapis.com/auth/spreadsheets'],
-});
+const auth = new google.auth.GoogleAuth(authOptions);
 
 export const sheets = google.sheets({
   version: 'v4',
   auth,
 });
 
-export const spreadsheetId = env.GOOGLE_SHEETS_SPREADSHEET_ID;
+export const considerationsSpreadsheetId =
+  env.GOOGLE_SHEETS_CONSIDERATIONS_SPREADSHEET_ID ||
+  env.GOOGLE_SHEETS_SPREADSHEET_ID;
+export const leavesSpreadsheetId = env.GOOGLE_SHEETS_LEAVES_SPREADSHEET_ID;
+
+// Keep the legacy export available to the Google Sheets diagnostic script.
+export const spreadsheetId = considerationsSpreadsheetId;
 
 export const sheetTabName = env.GOOGLE_SHEETS_TAB_NAME;
+
+export const getSpreadsheetUrl = (id) => (
+  id ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/edit` : null
+);

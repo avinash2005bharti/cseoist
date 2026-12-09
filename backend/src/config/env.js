@@ -74,13 +74,22 @@ const envSchema = z.object({
   BYPASS_CONSIDERATION_WINDOW: z.string().optional().default('false'),
 
   GOOGLE_SHEETS_SPREADSHEET_ID: z.string().optional().default(''),
-
-GOOGLE_SHEETS_TAB_NAME: z.string().optional().default('Sheet1'),
-
-GOOGLE_SERVICE_ACCOUNT_KEY_PATH: z
-  .string()
-  .optional()
-  .default('./secrets/google-service-account.json'),
+  GOOGLE_SHEETS_CONSIDERATIONS_SPREADSHEET_ID: z
+    .string()
+    .optional()
+    .default(process.env.GOOGLE_SHEETS_CONSIDERATIONS_SPREADSHEET_ID || process.env.GOOGLE_SHEETS_SPREADSHEET_ID || ''),
+  GOOGLE_SHEETS_LEAVES_SPREADSHEET_ID: z
+    .string()
+    .optional()
+    .default(process.env.GOOGLE_SHEETS_LEAVES_SPREADSHEET_ID || ''),
+  GOOGLE_SHEETS_TAB_NAME: z.string().optional().default('Sheet1'),
+  GOOGLE_SHEETS_AUTH_MODE: z
+    .enum(['service-account', 'application-default'])
+    .default('service-account'),
+  GOOGLE_SERVICE_ACCOUNT_KEY_PATH: z
+    .string()
+    .optional()
+    .default('./secrets/google-service-account.json'),
 });
 
 const parsed = envSchema.safeParse(process.env);

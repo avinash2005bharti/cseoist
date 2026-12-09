@@ -15,6 +15,7 @@
     "update:section-capacity": "node src/seed/update-section-capacity.js",
     "cleanup:duplicate-sections": "node src/seed/cleanup-duplicate-sections.js",
     "reset:hod-password": "node scripts/reset-hod-password.js",
+    "sync:google-sheets": "node scripts/sync-google-sheets.js",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {

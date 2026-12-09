@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 
 import { hashOtp } from '../src/modules/auth/auth.service.js';
-import { parsePagination } from '../src/utils/pagination.js';
+import { parsePagination, buildPaginationMeta } from '../src/utils/pagination.js';
 import { acquireDistributedLock, releaseDistributedLock } from '../src/utils/distributedLock.js';
 import ApiError from '../src/utils/ApiError.js';
 
@@ -220,6 +220,26 @@ describe('18. Security Hardening & Flaw Verification Suite', () => {
       const excessiveQuery = { page: '1', limit: '500' };
       const parsedExcessive = parsePagination(excessiveQuery);
       assert.equal(parsedExcessive.limit, 100); // capped at 100
+    });
+
+    it('should reject malformed page and limit values instead of silently defaulting', () => {
+      assert.throws(() => parsePagination({ page: '1.5' }), /page must be a positive integer/);
+      assert.throws(() => parsePagination({ limit: '0' }), /limit must be a positive integer/);
+      assert.throws(() => parsePagination({ page: '-2' }), /page must be a positive integer/);
+    });
+
+    it('should provide navigation flags and allow callers to disable legacy all mode', () => {
+      const { limit, isAll } = parsePagination({ all: 'true' }, { allowAll: false });
+      assert.equal(isAll, false);
+      assert.equal(limit, 20);
+
+      const firstPage = buildPaginationMeta(41, 1, 20);
+      assert.equal(firstPage.hasPreviousPage, false);
+      assert.equal(firstPage.hasNextPage, true);
+
+      const lastPage = buildPaginationMeta(41, 3, 20);
+      assert.equal(lastPage.hasPreviousPage, true);
+      assert.equal(lastPage.hasNextPage, false);
     });
   });
 

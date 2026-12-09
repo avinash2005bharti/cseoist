@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useERP } from '../../context/ERPContext.jsx';
 import { considerationApi, leaveApi } from '../../api';
+import { PaginationControls } from '../../components/common';
 import {
   Eye,
   SquareCheck,
@@ -27,6 +28,10 @@ export default function TgRequests() {
   const [considerations, setConsiderations] = useState([]);
   const [leaves, setLeaves] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [pagination, setPagination] = useState(null);
 
   // Pending counts for badges
   const [pendingConsCount, setPendingConsCount] = useState(0);
@@ -50,11 +55,11 @@ export default function TgRequests() {
       ]);
       if (consRes.status === 'fulfilled') {
         const val = consRes.value?.data || consRes.value?.requests || consRes.value || [];
-        setPendingConsCount(Array.isArray(val) ? val.length : 0);
+        setPendingConsCount(consRes.value?.meta?.total ?? (Array.isArray(val) ? val.length : 0));
       }
       if (leavesRes.status === 'fulfilled') {
         const val = leavesRes.value?.data || leavesRes.value?.leaves || leavesRes.value || [];
-        setPendingLeavesCount(Array.isArray(val) ? val.length : 0);
+        setPendingLeavesCount(leavesRes.value?.meta?.total ?? (Array.isArray(val) ? val.length : 0));
       }
     } catch (e) {
       console.error('Error fetching pending counts:', e);
@@ -63,6 +68,7 @@ export default function TgRequests() {
 
   const fetchData = async () => {
     setLoading(true);
+    setLoadError('');
     try {
       let apiStatus = '';
       if (statusFilter === 'pending') apiStatus = 'PENDING';
@@ -70,27 +76,31 @@ export default function TgRequests() {
       else if (statusFilter === 'rejected') apiStatus = 'REJECTED';
       else if (statusFilter === 'all') apiStatus = 'ALL';
 
-      const params = apiStatus === 'ALL'
-        ? { status: 'ALL', all: 'true' }
-        : (apiStatus ? { status: apiStatus } : {});
+      const params = {
+        page,
+        limit: pageSize,
+        ...(apiStatus ? { status: apiStatus } : {}),
+      };
 
       if (activeCategory === 'attendance') {
         const res = await considerationApi.getTGQueue(params);
         const data = res?.data || [];
         setConsiderations(Array.isArray(data) ? data : []);
+        setPagination(res?.meta || null);
         if (statusFilter === 'pending') {
-          setPendingConsCount(data.length);
+          setPendingConsCount(res?.meta?.total ?? data.length);
         }
       } else {
         const res = await leaveApi.getTGQueue(params);
         const data = res?.data || [];
         setLeaves(Array.isArray(data) ? data : []);
+        setPagination(res?.meta || null);
         if (statusFilter === 'pending') {
-          setPendingLeavesCount(data.length);
+          setPendingLeavesCount(res?.meta?.total ?? data.length);
         }
       }
     } catch (err) {
-      console.error('Error fetching TG review queue:', err);
+      setLoadError(err?.message || 'Failed to load the review queue.');
     } finally {
       setLoading(false);
     }
@@ -98,17 +108,22 @@ export default function TgRequests() {
 
   useEffect(() => {
     fetchData();
-    fetchPendingCounts();
 
-    const handleQueueChange = () => {
-      fetchData();
-      fetchPendingCounts();
-    };
+    const handleQueueChange = () => fetchData();
     window.addEventListener('campusflow_queue_changed', handleQueueChange);
     return () => {
       window.removeEventListener('campusflow_queue_changed', handleQueueChange);
     };
-  }, [activeCategory, statusFilter]);
+  }, [activeCategory, statusFilter, page, pageSize]);
+
+  useEffect(() => {
+    fetchPendingCounts();
+    const handleQueueChange = () => fetchPendingCounts();
+    window.addEventListener('campusflow_queue_changed', handleQueueChange);
+    return () => {
+      window.removeEventListener('campusflow_queue_changed', handleQueueChange);
+    };
+  }, []);
 
   const handleOpenReview = (item) => {
     setReviewingItem(item);
@@ -177,6 +192,7 @@ export default function TgRequests() {
             type="button"
             onClick={() => {
               setActiveCategory('attendance');
+              setPage(1);
               setSelectedDetailsItem(null);
             }}
             className={`rounded-md border px-4 gap-2 h-11 inline-flex items-center text-sm font-medium transition-colors cursor-pointer ${
@@ -203,6 +219,7 @@ export default function TgRequests() {
             type="button"
             onClick={() => {
               setActiveCategory('leave');
+              setPage(1);
               setSelectedDetailsItem(null);
             }}
             className={`rounded-md border px-4 gap-2 h-11 inline-flex items-center text-sm font-medium transition-colors cursor-pointer ${
@@ -242,6 +259,7 @@ export default function TgRequests() {
               type="button"
               onClick={() => {
                 setStatusFilter(tab.id);
+                setPage(1);
                 setSelectedDetailsItem(null);
               }}
               className={`rounded-md border px-4 h-10 inline-flex items-center text-sm font-medium transition-colors cursor-pointer ${
@@ -257,6 +275,11 @@ export default function TgRequests() {
       </div>
 
       {/* Main Application Cards List (Screen 7 & Screen 8 layout) */}
+      {loadError && (
+        <div role="alert" className="mb-4 max-w-4xl rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {loadError}
+        </div>
+      )}
       <div className="space-y-4 max-w-4xl">
         {loading ? (
           <div className="p-12 text-center bg-card rounded-xl border border-border shadow-xs">
@@ -408,6 +431,18 @@ export default function TgRequests() {
             );
           })
         )}
+      </div>
+
+      <div className="max-w-4xl rounded-xl border border-border bg-card">
+        <PaginationControls
+          meta={pagination}
+          loading={loading}
+          onPageChange={setPage}
+          onLimitChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
       </div>
 
       {/* =====================================================================

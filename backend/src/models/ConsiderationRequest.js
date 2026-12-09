@@ -20,7 +20,7 @@ export const historyEntrySchema = new mongoose.Schema(
     actorRole: { type: String, default: 'SYSTEM' },
     remarks: { type: String, default: '' },
     at: { type: Date, default: Date.now },
-    via: { type: String, enum: ['MANUAL', 'ESCALATION'], default: 'MANUAL' },
+    via: { type: String, enum: ['MANUAL', 'ESCALATION', 'AUTO_EXPIRY'], default: 'MANUAL' },
   },
   { _id: false }
 );
@@ -64,6 +64,11 @@ const considerationRequestSchema = new mongoose.Schema(
       ref: 'Student',
       required: true,
       index: true,
+    },
+    classSnapshot: {
+      semester: { type: Number, min: 1, max: 8 },
+      sectionName: { type: String, trim: true, default: '' },
+      sectionCode: { type: String, trim: true, default: '' },
     },
     tg: {
       type: mongoose.Schema.Types.ObjectId,
@@ -204,6 +209,7 @@ const considerationRequestSchema = new mongoose.Schema(
 considerationRequestSchema.index({ student: 1, createdAt: -1 });
 considerationRequestSchema.index({ tg: 1, status: 1 });
 considerationRequestSchema.index({ status: 1, createdAt: 1 });
+considerationRequestSchema.index({ status: 1, endDate: 1 });
 
 const ConsiderationRequest = mongoose.model('ConsiderationRequest', considerationRequestSchema);
 export default ConsiderationRequest;

@@ -1,35 +1,43 @@
-
 import ConsiderationRequest from '../../models/ConsiderationRequest.js';
 import {
   sheets,
-  spreadsheetId,
-  sheetTabName,
+  considerationsSpreadsheetId,
 } from '../../config/googleSheets.js';
+import {
+  ALL_SECTIONS_TAB_TITLE,
+  buildGroupedDateSheetRows,
+  getClassTabTitle,
+  getInclusiveDateKeys,
+  getSectionLabel,
+  compareRowsByDate,
+  formatPeriodList,
+  isDateInRange,
+} from '../googleSheets/sheets.utils.js';
+import { replaceWorksheetContents } from '../googleSheets/worksheetSync.js';
+import { getTodayIST } from '../../utils/dates.js';
 
-const HEADERS = [
+export const CONSIDERATION_SHEET_HEADERS = [
   'Request ID',
   'Student Name',
   'Roll Number',
-  'Department',
+  'Section',
   'Semester',
-  'Application Date',
-  'Requested Periods',
-  'Selected Periods',
-  'Approved Periods',
-  'HOD Decision',
+  'Event Title',
+  'Application Type',
+  'Applied Date',
+  'Start Date',
+  'End Date',
+  'Time [From - To]',
+  'Periods Applied',
+  'Approved Lectures / Period',
+  'Status',
+  'Reason / Description',
+  'Tutor Guardian (TG)',
+  'Approving Authority',
   'Decision Date',
-  'Remarks',
 ];
 
-const formatDate = (date) => {
-  if (!date) return '';
-
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(date));
-};
+const toIsoDateTime = (date) => (date ? new Date(date).toISOString() : '');
 
 const getDecisionLabel = (status) => {
   const labels = {
@@ -39,87 +47,181 @@ const getDecisionLabel = (status) => {
     REJECTED: 'Rejected',
     CANCELLED: 'Cancelled',
   };
-
   return labels[status] || status || '';
 };
 
+const getClassSnapshot = (request, student) => request.classSnapshot?.semester
+  ? request.classSnapshot
+  : {
+      semester: student?.semester,
+      sectionName: student?.section?.name || '',
+      sectionCode: student?.section?.code || '',
+    };
+
 const getRequestRow = (request) => {
   const student = request.student;
+  const classSnapshot = getClassSnapshot(request, student);
 
-  return [
-    request._id.toString(),
-    student?.user?.name || '',
-    student?.rollNumber || '',
-    student?.department?.name || '',
-    student?.semester ?? '',
-    formatDate(request.createdAt),
-    request.requestedPeriods ?? '',
-    (request.selectedPeriods || []).join(', '),
-    request.hodReview?.approvedPeriods ?? '',
-    getDecisionLabel(request.status),
-    formatDate(request.hodReview?.reviewedAt),
-    request.hodReview?.remarks || '',
-  ];
+  return {
+    classTabTitle: getClassTabTitle(classSnapshot),
+    classSnapshot,
+    sectionLabel: getSectionLabel(classSnapshot),
+    row: [
+      request._id.toString(),
+      student?.user?.name || '',
+      student?.rollNumber || '',
+      getSectionLabel(classSnapshot),
+      classSnapshot.semester ?? '',
+      request.eventTitle || '',
+      request.eventType || '',
+      toIsoDateTime(request.createdAt),
+      request.startDate || '',
+      request.endDate || '',
+      [request.timeFrom, request.timeTo].filter(Boolean).join(' - '),
+      formatPeriodList(request.selectedPeriods),
+      request.hodReview?.approvedPeriods ?? '',
+      getDecisionLabel(request.status),
+      request.hodReview?.remarks || request.description || '',
+      request.tg?.user?.name || 'Not assigned',
+      request.hodReview?.reviewedBy?.name || 'HOD',
+      toIsoDateTime(request.hodReview?.reviewedAt || request.tgReview?.reviewedAt),
+    ],
+  };
 };
 
-export const syncConsiderationToSheet = async (requestId) => {
-  const request = await ConsiderationRequest.findById(requestId).populate({
-    path: 'student',
-    populate: [
-      { path: 'user', select: 'name' },
-      { path: 'department', select: 'name' },
-    ],
+let sheetSyncQueue = Promise.resolve();
+
+const withSheetSyncLock = (work) => {
+  const operation = sheetSyncQueue.catch(() => {}).then(work);
+  sheetSyncQueue = operation.catch(() => {});
+  return operation;
+};
+
+const isSectionTab = (title) => (
+  title === 'UNASSIGNED' || /^(I|II|III|IV|V|VI|VII|VIII)-[A-H]$/.test(title)
+);
+
+const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
+  if (!considerationsSpreadsheetId) {
+    throw new Error(
+      'Set GOOGLE_SHEETS_CONSIDERATIONS_SPREADSHEET_ID or the legacy GOOGLE_SHEETS_SPREADSHEET_ID in backend/.env.'
+    );
+  }
+
+  const requests = await ConsiderationRequest.find({ status: 'APPROVED_BY_HOD' })
+    .sort({ createdAt: 1 })
+    .populate({
+      path: 'student',
+      populate: [
+        { path: 'user', select: 'name' },
+        { path: 'section', select: 'name code semester' },
+      ],
+    })
+    .populate({ path: 'tg', populate: { path: 'user', select: 'name' } })
+    .populate('tgReview.reviewedBy', 'name')
+    .populate('hodReview.reviewedBy', 'name');
+
+  const sheetMetadata = await sheets.spreadsheets.get({
+    spreadsheetId: considerationsSpreadsheetId,
+    fields: 'sheets.properties(sheetId,title)',
+  });
+  const existingTitles = (sheetMetadata.data.sheets || [])
+    .map((sheet) => sheet.properties?.title)
+    .filter(Boolean);
+  const today = getTodayIST();
+  const sectionRows = new Map();
+  const dateGroups = new Map();
+
+  for (const request of requests) {
+    const requestData = getRequestRow(request);
+    const eventDates = getInclusiveDateKeys(request.startDate, request.endDate);
+
+    if (isDateInRange(today, request.startDate, request.endDate)) {
+      const currentRows = sectionRows.get(requestData.classTabTitle) || [];
+      currentRows.push(requestData.row);
+      sectionRows.set(requestData.classTabTitle, currentRows);
+    }
+
+    for (const date of eventDates) {
+      const groups = dateGroups.get(date) || new Map();
+      const groupKey = `${requestData.classSnapshot.semester || ''}:${requestData.sectionLabel}`;
+      const group = groups.get(groupKey) || {
+        semester: requestData.classSnapshot.semester,
+        sectionLabel: requestData.sectionLabel,
+        rows: [],
+      };
+      group.rows.push(requestData.row);
+      groups.set(groupKey, group);
+      dateGroups.set(date, groups);
+    }
+  }
+
+  const sortRows = compareRowsByDate([7, 8]);
+  for (const rows of sectionRows.values()) rows.sort(sortRows);
+  const currentOverviewRows = [...sectionRows.values()].flat().sort(sortRows);
+  const sectionTitles = new Set([
+    ...existingTitles.filter(isSectionTab),
+    ...sectionRows.keys(),
+  ]);
+  const dateTitles = new Set([
+    ...existingTitles.filter((title) => /^\d{4}-\d{2}-\d{2}$/.test(title)),
+    ...dateGroups.keys(),
+  ]);
+
+  await replaceWorksheetContents({
+    client: sheets,
+    spreadsheetId: considerationsSpreadsheetId,
+    title: ALL_SECTIONS_TAB_TITLE,
+    headers: CONSIDERATION_SHEET_HEADERS,
+    rows: [CONSIDERATION_SHEET_HEADERS, ...currentOverviewRows],
+    headerRows: [0],
+    index: 0,
+    freezeHeader: true,
   });
 
+  for (const title of sectionTitles) {
+    await replaceWorksheetContents({
+      client: sheets,
+      spreadsheetId: considerationsSpreadsheetId,
+      title,
+      headers: CONSIDERATION_SHEET_HEADERS,
+      rows: [
+        CONSIDERATION_SHEET_HEADERS,
+        ...(sectionRows.get(title) || []),
+      ],
+      headerRows: [0],
+      index: 1,
+      freezeHeader: true,
+    });
+  }
+
+  for (const title of [...dateTitles].sort()) {
+    const groups = [...(dateGroups.get(title)?.values() || [])]
+      .map((group) => ({ ...group, rows: group.rows.sort(sortRows) }));
+    const groupedRows = buildGroupedDateSheetRows(groups, CONSIDERATION_SHEET_HEADERS);
+    await replaceWorksheetContents({
+      client: sheets,
+      spreadsheetId: considerationsSpreadsheetId,
+      title,
+      headers: CONSIDERATION_SHEET_HEADERS,
+      rows: groupedRows.rows,
+      titleRows: groupedRows.titleRows,
+      headerRows: groupedRows.headerRows,
+      mergeTitleRows: true,
+    });
+  }
+
+  return requests.length;
+});
+
+export const syncConsiderationToSheet = async (requestId) => {
+  const request = await ConsiderationRequest.findById(requestId).select('_id');
   if (!request) {
     throw new Error(`Consideration request not found: ${requestId}`);
   }
+  await syncApprovedConsiderations();
+};
 
-  // Only sync the master record for group applications.
-  if (request.isGroup && !request.isGroupMaster) {
-    return;
-  }
-
-  const range = `'${sheetTabName}'!A:L`;
-
-  const response = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range,
-  });
-
-  const rows = response.data.values || [];
-
-  // Find the existing row using the unique Request ID.
-  const existingRowIndex = rows.findIndex(
-    (row, index) => index > 0 && row[0] === request._id.toString()
-  );
-
-  const rowData = getRequestRow(request);
-
-  if (existingRowIndex !== -1) {
-    // Update the existing row instead of creating a duplicate.
-    const sheetRowNumber = existingRowIndex + 1;
-
-    await sheets.spreadsheets.values.update({
-      spreadsheetId,
-      range: `'${sheetTabName}'!A${sheetRowNumber}:L${sheetRowNumber}`,
-      valueInputOption: 'USER_ENTERED',
-      requestBody: {
-        values: [rowData],
-      },
-    });
-  } else {
-    // Append a new request.
-    await sheets.spreadsheets.values.append({
-      spreadsheetId,
-      range,
-      valueInputOption: 'USER_ENTERED',
-      insertDataOption: 'INSERT_ROWS',
-      requestBody: {
-        values: [rowData],
-      },
-    });
-  }
-
-  console.log(`Google Sheets synced: ${request._id}`);
+export const syncAllConsiderationsToSheets = async () => {
+  return syncApprovedConsiderations();
 };

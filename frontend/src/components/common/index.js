@@ -25,4 +25,5 @@ export {
   Textarea,
 } from './FormControls.jsx';
 export { default as EmptyState } from './EmptyState.jsx';
+export { default as PaginationControls } from './PaginationControls.jsx';
 export { default as DocumentUploader } from './DocumentUploader.jsx';

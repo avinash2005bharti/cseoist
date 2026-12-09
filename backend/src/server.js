@@ -7,6 +7,7 @@ import { initEscalationJob } from './jobs/escalation.job.js';
 import { initReminderJob } from './jobs/reminder.job.js';
 import { stopEscalationJob } from './jobs/escalation.job.js';
 import { stopReminderJob } from './jobs/reminder.job.js';
+import { initGoogleSheetsRefreshJob, stopGoogleSheetsRefreshJob } from './jobs/googleSheets.job.js';
 
 const startServer = async () => {
   // Connect to Database
@@ -24,6 +25,9 @@ const startServer = async () => {
   // Initialize Attendance & Consideration Reminder Cron Job
   initReminderJob();
 
+  // Keep the current-day consideration tabs accurate across IST date changes.
+  initGoogleSheetsRefreshJob();
+
   const PORT = env.PORT || 5000;
   httpServer.listen(PORT, () => {
     console.log(`\n==================================================`);
@@ -38,6 +42,7 @@ const startServer = async () => {
     console.log(`Received ${signal}; shutting down gracefully`);
     stopEscalationJob();
     stopReminderJob();
+    stopGoogleSheetsRefreshJob();
     await new Promise((resolve) => httpServer.close(resolve));
     await (await import('mongoose')).default.connection.close();
     process.exit(0);

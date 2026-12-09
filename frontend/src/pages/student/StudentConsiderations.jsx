@@ -14,6 +14,7 @@ import {
   TableHead,
   TableCell,
   EmptyState,
+  PaginationControls,
 } from '../../components/common';
 import { FileText, Plus, Eye, Ban, Calendar, Clock, AlertCircle, Users, CheckCircle2, Sparkles } from 'lucide-react';
 import WorkflowTimeline from '../../components/WorkflowTimeline.jsx';
@@ -33,6 +34,10 @@ export default function StudentConsiderations() {
 
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [pagination, setPagination] = useState(null);
   const [statusFilter, setStatusFilter] = useState(() => normalizeStatus(urlStatus));
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [formalModalItem, setFormalModalItem] = useState(null);
@@ -51,21 +56,26 @@ export default function StudentConsiderations() {
   useEffect(() => {
     if (urlStatus !== null) {
       setStatusFilter(normalizeStatus(urlStatus));
+      setPage(1);
     }
   }, [urlStatus]);
 
   const fetchRequests = async () => {
     setLoading(true);
+    setLoadError('');
     try {
-      const params = {};
+      const params = { page, limit: pageSize };
       if (statusFilter) params.status = statusFilter;
       const res = await considerationApi.getMine(params);
       const data = res?.data || [];
       setRequests(data);
+      setPagination(res?.meta || null);
       setSelectedRequest((prev) => {
         if (!prev) return null;
         return data.find((r) => r._id === prev._id) || null;
       });
+    } catch (error) {
+      setLoadError(error?.message || 'Failed to load consideration applications.');
     } finally {
       setLoading(false);
     }
@@ -79,7 +89,7 @@ export default function StudentConsiderations() {
     return () => {
       window.removeEventListener('campusflow_refresh_considerations', handleRefresh);
     };
-  }, [statusFilter]);
+  }, [statusFilter, page, pageSize]);
 
   const [cancellingId, setCancellingId] = useState(null);
 
@@ -171,6 +181,7 @@ export default function StudentConsiderations() {
             key={tab.value}
             onClick={() => {
               setStatusFilter(tab.value);
+              setPage(1);
               setSearchParams(tab.value ? { status: tab.value } : {});
             }}
             className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold text-center transition-all cursor-pointer shadow-2xs ${
@@ -188,7 +199,14 @@ export default function StudentConsiderations() {
         {/* Table / List View */}
         <div className={selectedRequest ? 'lg:col-span-2 w-full' : 'w-full'}>
           <Card className="w-full">
-            {requests.length === 0 ? (
+            {loadError && (
+              <div role="alert" className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                {loadError}
+              </div>
+            )}
+            {loading ? (
+              <div className="p-8 text-center text-sm text-muted-foreground">Loading applications...</div>
+            ) : requests.length === 0 ? (
               <EmptyState
                 title="No Attendance Consideration Applications Found"
                 description="Submit an attendance consideration application when participating in approved events."
@@ -264,6 +282,18 @@ export default function StudentConsiderations() {
                             <span>Cancel</span>
                           </button>
                         )}
+                      </div>
+
+                      <div className="rounded-xl border border-border bg-card">
+                        <PaginationControls
+                          meta={pagination}
+                          loading={loading}
+                          onPageChange={setPage}
+                          onLimitChange={(size) => {
+                            setPageSize(size);
+                            setPage(1);
+                          }}
+                        />
                       </div>
                     </div>
                   ))}

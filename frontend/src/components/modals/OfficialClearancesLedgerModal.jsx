@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { masterDataApi, reportApi } from '../../api';
+import { openGoogleSheet } from '../../api/googleSheetsApi.js';
 import considerationApi from '../../api/considerationApi.js';
 import AttendanceLeaveReportsModal from './AttendanceLeaveReportsModal.jsx';
 import { useERP } from '../../context/ERPContext.jsx';
@@ -573,7 +574,7 @@ export default function OfficialClearancesLedgerModal({
   };
 
   const handleGoogleSheet = () => {
-    window.open('https://docs.google.com/spreadsheets/u/0/', '_blank');
+    openGoogleSheet(activeTab === 'leaves' ? 'leaves' : 'considerations');
   };
 
   // Execute formal landscape printing matching user requirements (Only Approved Students!)

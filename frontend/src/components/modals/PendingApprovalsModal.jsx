@@ -43,6 +43,7 @@ const getStoredRejectedIds = () => {
 
 export default function PendingApprovalsModal({
   pendingRequests = [],
+  totalCount,
   onClose,
   onGoToRequestsCentral,
 }) {
@@ -101,7 +102,9 @@ export default function PendingApprovalsModal({
                 Pending Approvals Queue
               </h2>
               <p className="text-xs text-slate-500 m-0 mt-0.5 font-medium">
-                {itemsToDisplay.length} requests requiring departmental action
+                {totalCount > itemsToDisplay.length
+                  ? `Showing ${itemsToDisplay.length} of ${totalCount} requests requiring departmental action`
+                  : `${itemsToDisplay.length} requests requiring departmental action`}
               </p>
             </div>
           </div>

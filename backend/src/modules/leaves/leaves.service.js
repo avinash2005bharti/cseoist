@@ -8,6 +8,7 @@ import User from '../../models/User.js';
 import Notification from '../../models/Notification.js';
 import AuditLog from '../../models/AuditLog.js';
 import ApiError from '../../utils/ApiError.js';
+import { captureClassSnapshot } from '../../utils/classSnapshot.js';
 import env from '../../config/env.js';
 import { parsePagination, buildPaginationMeta } from '../../utils/pagination.js';
 import {
@@ -18,7 +19,19 @@ import {
 } from '../../utils/dates.js';
 import { emitNotification, emitRequestUpdated, emitQueueChanged } from '../../sockets/emitters.js';
 import { resolveStudentTG } from '../considerations/considerations.service.js';
+import { syncLeaveToSheet } from './leaves.sheet.js';
 import { sendStatusNotificationEmail } from '../../utils/sendEmail.js';
+
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const syncLeaveBestEffort = async (leaveId, action) => {
+  try {
+    await syncLeaveToSheet(leaveId);
+    console.log(`[Google Sheets] ${action} synced successfully.`);
+  } catch (error) {
+    console.error(`[Google Sheets Sync Error] ${action}:`, error.message);
+  }
+};
 
 export const resolveApprovalChain = (applicantRole) => {
   switch (applicantRole) {
@@ -77,6 +90,7 @@ export const createLeave = async (user, data) => {
   }
 
   let studentId = null;
+  let classSnapshot = null;
   let teacherId = null;
   let tgTeacherId = null;
 
@@ -84,6 +98,7 @@ export const createLeave = async (user, data) => {
     const student = await Student.findOne({ user: user._id });
     if (!student) throw ApiError.notFound('Student profile not found');
     studentId = student._id;
+    classSnapshot = await captureClassSnapshot(student);
 
     tgTeacherId = await resolveStudentTG(student);
   } else if (applicantRole === 'TEACHER' || applicantRole === 'HOD') {
@@ -102,6 +117,7 @@ export const createLeave = async (user, data) => {
     applicant: user._id,
     applicantRole,
     student: studentId,
+    classSnapshot,
     teacher: teacherId,
     tg: tgTeacherId,
     leaveType: data.leaveType,
@@ -192,6 +208,8 @@ export const createLeave = async (user, data) => {
     }
   }
 
+  await syncLeaveBestEffort(leave._id, 'New leave');
+
   return leave;
 };
 
@@ -241,10 +259,9 @@ export const getTGLeaveQueue = async (user, query) => {
     };
   }
 
-  const myStudents = await Student.find({
+  const myStudentIds = await Student.distinct('_id', {
     section: { $in: mySectionIds },
-  }).select('_id');
-  const myStudentIds = myStudents.map((s) => s._id);
+  });
 
   const filter = {
     applicantRole: 'STUDENT',
@@ -312,15 +329,77 @@ export const getHODLeaveQueue = async (query = {}, user = null) => {
 
   if (targetDepartment) {
     const [deptStudents, deptTeachers] = await Promise.all([
-      Student.find({ department: targetDepartment }).select('_id'),
-      Teacher.find({ department: targetDepartment }).select('_id'),
+      Student.distinct('_id', { department: targetDepartment }),
+      Teacher.distinct('_id', { department: targetDepartment }),
     ]);
     conditions.push({
       $or: [
-        { student: { $in: deptStudents.map((s) => s._id) } },
-        { teacher: { $in: deptTeachers.map((t) => t._id) } },
+        { student: { $in: deptStudents } },
+        { teacher: { $in: deptTeachers } },
       ],
     });
+  }
+
+  if (query.semester && String(query.semester).toUpperCase() !== 'ALL' || (query.section && query.section !== 'ALL')) {
+    const sectionQuery = {};
+    if (query.semester && String(query.semester).toUpperCase() !== 'ALL') {
+      const semester = Number(query.semester);
+      if (!Number.isInteger(semester) || semester < 1 || semester > 8) {
+        throw ApiError.badRequest('semester must be between 1 and 8');
+      }
+      sectionQuery.semester = semester;
+    }
+
+    if (query.section && query.section !== 'ALL') {
+      const sectionLetter = String(query.section)
+        .replace(/^Section\s*/i, '')
+        .replace(/^CSE-/i, '')
+        .replace(/-S\d+$/i, '')
+        .trim();
+      const escapedSection = escapeRegex(sectionLetter);
+      sectionQuery.$or = [
+        { name: new RegExp(`^Section\\s*${escapedSection}$`, 'i') },
+        { code: new RegExp(`(?:^|[-_])${escapedSection}(?:[-_]|$)`, 'i') },
+      ];
+    }
+
+    const sectionIds = await Section.distinct('_id', sectionQuery);
+    const studentIds = await Student.distinct('_id', { section: { $in: sectionIds } });
+    conditions.push({
+      applicantRole: 'STUDENT',
+      student: { $in: studentIds },
+    });
+  }
+
+  if (query.search) {
+    const searchText = String(query.search).trim();
+    if (searchText.length > 100) {
+      throw ApiError.badRequest('Search text must be 100 characters or fewer');
+    }
+    if (searchText) {
+      const searchRegex = new RegExp(escapeRegex(searchText), 'i');
+      const matchingUsers = await User.distinct('_id', {
+        $or: [{ name: searchRegex }, { email: searchRegex }],
+      });
+      const [studentIds, teacherIds] = await Promise.all([
+        Student.distinct('_id', {
+          $or: [
+            { rollNumber: searchRegex },
+            { enrollmentNumber: searchRegex },
+            { user: { $in: matchingUsers } },
+          ],
+        }),
+        Teacher.distinct('_id', { user: { $in: matchingUsers } }),
+      ]);
+      conditions.push({
+        $or: [
+          { reason: searchRegex },
+          { applicant: { $in: matchingUsers } },
+          { student: { $in: studentIds } },
+          { teacher: { $in: teacherIds } },
+        ],
+      });
+    }
   }
 
   const filter = conditions.length > 0 ? { $and: conditions } : {};
@@ -371,13 +450,13 @@ export const getTGRecommendationsHistory = async (query = {}, user = null) => {
 
   if (targetDepartment) {
     const [deptStudents, deptTeachers] = await Promise.all([
-      Student.find({ department: targetDepartment }).select('_id'),
-      Teacher.find({ department: targetDepartment }).select('_id'),
+      Student.distinct('_id', { department: targetDepartment }),
+      Teacher.distinct('_id', { department: targetDepartment }),
     ]);
     conditions.push({
       $or: [
-        { student: { $in: deptStudents.map((s) => s._id) } },
-        { teacher: { $in: deptTeachers.map((t) => t._id) } },
+        { student: { $in: deptStudents } },
+        { teacher: { $in: deptTeachers } },
       ],
     });
   }
@@ -552,6 +631,7 @@ export const cancelLeave = async (id, user) => {
     via: 'MANUAL',
   });
   await leave.save();
+  await syncLeaveBestEffort(leave._id, 'Cancelled leave');
 
   await AuditLog.create({
     actor: user._id,
@@ -624,6 +704,7 @@ export const tgReviewLeave = async (id, user, { decision, remarks }) => {
     via: 'MANUAL',
   });
   await leave.save();
+  await syncLeaveBestEffort(leave._id, 'TG-reviewed leave');
 
   await AuditLog.create({
     actor: user._id,
@@ -795,6 +876,7 @@ export const finalReviewLeave = async (id, user, { decision, remarks }) => {
     via: 'MANUAL',
   });
   await leave.save();
+  await syncLeaveBestEffort(leave._id, 'HOD-reviewed leave');
 
   await AuditLog.create({
     actor: user._id,

@@ -16,6 +16,8 @@ export default function SectionOverviewModal({
   const [mentorGroups, setMentorGroups] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [sectionsLoaded, setSectionsLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [moveTarget, setMoveTarget] = useState(null);
 
   useEffect(() => {
@@ -28,31 +30,67 @@ export default function SectionOverviewModal({
 
   const [dbSections, setDbSections] = useState([]);
 
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const [studentsRes, sectionsRes, groupsRes] = await Promise.allSettled([
-        masterDataApi.getStudents({ all: 'true' }),
-        masterDataApi.getSections(),
-        mentorshipApi.listGroups(),
-      ]);
-      if (studentsRes.status === 'fulfilled') {
-        const studentData = studentsRes.value?.data;
-        const normalizedStudents = Array.isArray(studentData)
-          ? studentData
-          : (Array.isArray(studentData?.students) ? studentData.students : []);
-        setStudents(normalizedStudents);
-      }
-      if (sectionsRes.status === 'fulfilled') setDbSections(sectionsRes.value?.data || []);
-      if (groupsRes.status === 'fulfilled') setMentorGroups(groupsRes.value?.data || []);
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([masterDataApi.getSections(), mentorshipApi.listGroups()])
+      .then(([sectionsRes, groupsRes]) => {
+        if (!active) return;
+        if (sectionsRes.status === 'fulfilled') {
+          setDbSections(sectionsRes.value?.data || []);
+        } else {
+          setLoadError(sectionsRes.reason?.message || 'Failed to load sections.');
+        }
+        if (groupsRes.status === 'fulfilled') {
+          setMentorGroups(groupsRes.value?.data || []);
+        }
+        setSectionsLoaded(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    if (!sectionsLoaded) return undefined;
+    const activeSection = dbSections.find(
+      (section) =>
+        Number(section.semester) === Number(currentSemester) &&
+        getSectionLetter(section) === selectedSection
+    );
+    if (!activeSection) {
+      setStudents([]);
+      setLoading(false);
+      return undefined;
+    }
+
+    let active = true;
+    setLoading(true);
+    masterDataApi.getStudents({
+      section: activeSection._id,
+      page: 1,
+      limit: 100,
+    }).then((studentsRes) => {
+      if (!active) return;
+      const studentData = studentsRes?.data;
+      setLoadError('');
+      setStudents(
+        Array.isArray(studentData)
+          ? studentData
+          : (Array.isArray(studentData?.students) ? studentData.students : [])
+      );
+    }).catch((error) => {
+      if (!active) return;
+      setStudents([]);
+      setLoadError(error?.message || 'Failed to load students for this section.');
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [sectionsLoaded, dbSections, selectedSection, currentSemester]);
 
   const semesterDbSections = dbSections.filter(
     (s) => Number(s.semester) === Number(currentSemester)
@@ -291,6 +329,11 @@ export default function SectionOverviewModal({
 
         {/* Search Bar & Result Count matching Screen 26.png */}
         <div className="mt-3.5">
+          {loadError && (
+            <div role="alert" className="mb-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {loadError}
+            </div>
+          )}
           <div className="relative">
             <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
