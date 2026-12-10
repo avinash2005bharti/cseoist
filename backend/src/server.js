@@ -8,6 +8,10 @@ import { initReminderJob } from './jobs/reminder.job.js';
 import { stopEscalationJob } from './jobs/escalation.job.js';
 import { stopReminderJob } from './jobs/reminder.job.js';
 import { initGoogleSheetsRefreshJob, stopGoogleSheetsRefreshJob } from './jobs/googleSheets.job.js';
+import {
+  initGoogleSheetsSyncWorker,
+  stopGoogleSheetsSyncWorker,
+} from './modules/googleSheets/syncService.js';
 
 const startServer = async () => {
   // Connect to Database
@@ -27,6 +31,7 @@ const startServer = async () => {
 
   // Keep the current-day consideration tabs accurate across IST date changes.
   initGoogleSheetsRefreshJob();
+  initGoogleSheetsSyncWorker();
 
   const PORT = env.PORT || 5000;
   httpServer.listen(PORT, () => {
@@ -43,6 +48,7 @@ const startServer = async () => {
     stopEscalationJob();
     stopReminderJob();
     stopGoogleSheetsRefreshJob();
+    stopGoogleSheetsSyncWorker();
     await new Promise((resolve) => httpServer.close(resolve));
     await (await import('mongoose')).default.connection.close();
     process.exit(0);

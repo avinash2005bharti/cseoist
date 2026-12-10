@@ -14,8 +14,10 @@ import {
 } from '../src/modules/googleSheets/sheets.utils.js';
 import {
   replaceWorksheetContents,
+  syncRowsToWorksheets,
   syncRowToWorksheets,
 } from '../src/modules/googleSheets/worksheetSync.js';
+import { retryGoogleSheetsWrite } from '../src/modules/googleSheets/quotaAwareSheets.js';
 import { CONSIDERATION_SHEET_HEADERS } from '../src/modules/considerations/considerations.sheet.js';
 
 const makeFakeSheets = () => {
@@ -49,12 +51,42 @@ const makeFakeSheets = () => {
             data.set(title, [existing[0], ...requestBody.values]);
           }
         },
+        batchUpdate: async ({ requestBody }) => {
+          for (const update of requestBody.data) {
+            const match = update.range.match(/!A(\d+):[A-Z]+(\d+)$/);
+            const startRow = Number(match?.[1]) - 1;
+            const title = titleFromRange(update.range);
+            const existing = data.get(title) || [];
+            update.values.forEach((row, index) => {
+              existing[startRow + index] = row;
+            });
+            data.set(title, existing);
+            updates.push({ title, range: update.range, values: update.values });
+          }
+        },
+        append: async ({ range, requestBody }) => {
+          const title = titleFromRange(range);
+          const existing = data.get(title) || [];
+          data.set(title, [...existing, ...requestBody.values]);
+          updates.push({ title, range, values: requestBody.values });
+        },
         clear: async ({ range }) => {
           const title = titleFromRange(range);
           const existing = data.get(title) || [];
           data.set(title, range.endsWith('!A:Z')
             ? []
             : (existing.length ? [existing[0]] : []));
+        },
+        batchClear: async ({ requestBody }) => {
+          for (const range of requestBody.ranges) {
+            const title = titleFromRange(range);
+            const existing = data.get(title) || [];
+            const match = range.match(/!A(\d+):[A-Z]+(\d+)$/);
+            const startRow = Number(match?.[1]) - 1;
+            const endRow = Number(match?.[2]) - 1;
+            for (let index = startRow; index <= endRow; index += 1) existing[index] = [];
+            data.set(title, existing);
+          }
         },
       },
     },
@@ -168,6 +200,104 @@ test('creates overview, class, and date tabs and upserts records in date order',
   )));
 });
 
+test('batches multiple new rows and makes repeated upserts idempotent', async () => {
+  const fake = makeFakeSheets();
+  const headers = ['Request ID', 'Student Name'];
+  const items = [
+    { row: ['request-1', 'A Student'], worksheets: [{ title: 'All Sections', index: 0 }] },
+    { row: ['request-2', 'B Student'], worksheets: [{ title: 'All Sections', index: 0 }] },
+  ];
+  const sync = () => syncRowsToWorksheets({
+    client: fake.client,
+    spreadsheetId: 'spreadsheet',
+    items,
+    headers,
+  });
+
+  await sync();
+  const appendCount = fake.updates.filter((update) => update.range.endsWith('!A:B')).length;
+  assert.equal(appendCount, 1);
+  assert.deepEqual(fake.data.get('All Sections'), [
+    headers,
+    ['request-1', 'A Student'],
+    ['request-2', 'B Student'],
+  ]);
+
+  await sync();
+  assert.equal(
+    fake.updates.filter((update) => update.range.endsWith('!A:B')).length,
+    appendCount
+  );
+  assert.equal(fake.data.get('All Sections').length, 3);
+});
+
+test('appends grouped date rows in one request and auto-sizes wrapped rows', async () => {
+  const fake = makeFakeSheets();
+  const headers = ['Request ID', 'Reason / Description'];
+  const groupTitle = 'SEMESTER V - SECTION CSE-A';
+  await syncRowsToWorksheets({
+    client: fake.client,
+    spreadsheetId: 'spreadsheet',
+    headers,
+    items: [
+      {
+        row: ['request-1', 'A long reason that should wrap to multiple lines'],
+        groupTitle,
+        worksheets: [{ title: '2026-12-10', groupTitle }],
+      },
+      {
+        row: ['request-2', 'Another long explanation'],
+        groupTitle,
+        worksheets: [{ title: '2026-12-10', groupTitle }],
+      },
+    ],
+  });
+
+  assert.deepEqual(fake.data.get('2026-12-10'), [
+    [`${groupTitle}`],
+    headers,
+    ['request-1', 'A long reason that should wrap to multiple lines'],
+    ['request-2', 'Another long explanation'],
+  ]);
+  assert.equal(fake.updates.filter((update) => update.range.endsWith('!A:B')).length, 1);
+  assert.ok(fake.formattingRequests.some((request) => (
+    request.repeatCell?.cell.userEnteredFormat.wrapStrategy === 'WRAP'
+  )));
+  assert.ok(fake.formattingRequests.some((request) => (
+    request.autoResizeDimensions?.dimensions.dimension === 'ROWS'
+  )));
+});
+
+test('retries HTTP 429 a bounded number of times and then succeeds', async () => {
+  let attempts = 0;
+  const delays = [];
+  const result = await retryGoogleSheetsWrite(async () => {
+    attempts += 1;
+    if (attempts < 3) {
+      const error = new Error('Rate limited');
+      error.response = { status: 429, headers: { 'retry-after': '0' } };
+      throw error;
+    }
+    return 'ok';
+  }, 'values.append', async (delay) => delays.push(delay));
+
+  assert.equal(result, 'ok');
+  assert.equal(attempts, 3);
+  assert.equal(delays.length, 2);
+  assert.ok(delays.every((delay) => delay >= 0 && delay < 500));
+});
+
+test('does not retry HTTP 429 indefinitely', async () => {
+  let attempts = 0;
+  await assert.rejects(retryGoogleSheetsWrite(async () => {
+    attempts += 1;
+    const error = new Error('Rate limited');
+    error.response = { status: 429, headers: { 'retry-after': '0' } };
+    throw error;
+  }, 'values.batchUpdate', async () => {}), /Rate limited/);
+  assert.equal(attempts, 6);
+});
+
 test('replaces grouped date-sheet contents and formats semester headings', async () => {
   const fake = makeFakeSheets();
   const headers = [
@@ -232,4 +362,17 @@ test('replaces grouped date-sheet contents and formats semester headings', async
     request.updateDimensionProperties?.range.startIndex === 5
       && request.updateDimensionProperties.properties.pixelSize === 160
   )));
+
+  const writesBeforeNoopReconcile = fake.updates.length;
+  const formatsBeforeNoopReconcile = fake.formattingRequests.length;
+  await replaceWorksheetContents({
+    client: fake.client,
+    spreadsheetId: 'spreadsheet',
+    title: '2026-12-09',
+    headers,
+    ...grouped,
+    mergeTitleRows: true,
+  });
+  assert.equal(fake.updates.length, writesBeforeNoopReconcile);
+  assert.equal(fake.formattingRequests.length, formatsBeforeNoopReconcile);
 });

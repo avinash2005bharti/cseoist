@@ -15,6 +15,7 @@ import Notice from './Notice.js';
 import PushSubscription from './PushSubscription.js';
 import SystemSetting from './SystemSetting.js';
 import TeacherPasscodeAttempt from './TeacherPasscodeAttempt.js';
+import GoogleSheetsSyncJob from './GoogleSheetsSyncJob.js';
 
 export {
   User,
@@ -34,6 +35,7 @@ export {
   PushSubscription,
   SystemSetting,
   TeacherPasscodeAttempt,
+  GoogleSheetsSyncJob,
 };
 
 export default {
@@ -54,4 +56,5 @@ export default {
   PushSubscription,
   SystemSetting,
   TeacherPasscodeAttempt,
+  GoogleSheetsSyncJob,
 };

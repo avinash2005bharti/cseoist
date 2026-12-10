@@ -1,27 +1,18 @@
 import cron from 'node-cron';
 import { considerationsSpreadsheetId } from '../config/googleSheets.js';
+import { enqueueSheetsSync } from '../modules/googleSheets/syncService.js';
 
 let refreshTask = null;
 
 export const runGoogleSheetsDailyRefresh = async () => {
-  const { acquireDistributedLock, releaseDistributedLock } = await import('../utils/distributedLock.js');
-  const lockKey = 'google_sheets_daily_refresh';
-  const lockAcquired = await acquireDistributedLock(lockKey, 15 * 60 * 1000);
-  if (!lockAcquired) {
-    console.log('[Google Sheets] Another worker holds the daily refresh lock; skipping.');
-    return;
-  }
-
   try {
-    const { syncAllConsiderationsToSheets } = await import(
-      '../modules/considerations/considerations.sheet.js'
-    );
-    const synced = await syncAllConsiderationsToSheets();
-    console.log(`[Google Sheets] Daily refresh completed for ${synced} approved requests.`);
+    await enqueueSheetsSync({
+      operation: 'RECONCILE_CONSIDERATIONS',
+      force: true,
+    });
+    console.log('[Google Sheets] Daily consideration reconciliation queued.');
   } catch (error) {
-    console.error('[Google Sheets Sync Error] Daily refresh:', error.message);
-  } finally {
-    await releaseDistributedLock(lockKey);
+    console.error('[Google Sheets Sync Error] Could not queue daily refresh:', error.message);
   }
 };
 

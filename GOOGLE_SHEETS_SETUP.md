@@ -61,6 +61,12 @@ Set it when the Leave spreadsheet is ready. The backfill script syncs whichever 
 
 After changing `.env`, restart the backend so automatic syncs use the updated settings.
 
+## Synchronization and quota handling
+
+The backend writes through a MongoDB-backed synchronization queue. Consideration, leave, section-tab setup, and scheduled reconciliation work is persisted before processing, so jobs survive backend restarts and repeated events for the same record are coalesced. Google Sheets writes are shared across backend instances through a MongoDB rolling-window limiter capped at 40 requests per minute; HTTP 429 responses honor `Retry-After` when supplied and otherwise use bounded exponential backoff. Jobs that exhaust their retries remain visible in the queue as dead-letter records with the last error.
+
+Approval and rejection changes are committed to MongoDB independently of Google Sheets. Sheets outages therefore do not reverse decisions; the queued sync retries and the nightly consideration reconciliation remains available. Sheet updates batch rows and only write changed or missing records. The backfill command queues reconciliation jobs and waits for them to finish.
+
 ## Backfill existing records
 
 From the repository root, run:

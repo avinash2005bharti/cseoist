@@ -12,9 +12,14 @@ import {
   compareRowsByDate,
   formatPeriodList,
   isDateInRange,
+  semesterToRoman,
 } from '../googleSheets/sheets.utils.js';
-import { replaceWorksheetContents } from '../googleSheets/worksheetSync.js';
+import {
+  replaceWorksheetContents,
+  syncRowsToWorksheets,
+} from '../googleSheets/worksheetSync.js';
 import { getTodayIST } from '../../utils/dates.js';
+import { enqueueSheetsSync } from '../googleSheets/syncService.js';
 
 export const CONSIDERATION_SHEET_HEADERS = [
   'Request ID',
@@ -99,6 +104,10 @@ const withSheetSyncLock = (work) => {
 
 const isSectionTab = (title) => (
   title === 'UNASSIGNED' || /^(I|II|III|IV|V|VI|VII|VIII)-[A-H]$/.test(title)
+);
+
+const getDateGroupTitle = (requestData) => (
+  `SEMESTER ${semesterToRoman(requestData.classSnapshot.semester) || 'UNASSIGNED'} - SECTION ${requestData.sectionLabel || 'UNASSIGNED'}`
 );
 
 const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
@@ -214,14 +223,77 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
   return requests.length;
 });
 
-export const syncConsiderationToSheet = async (requestId) => {
-  const request = await ConsiderationRequest.findById(requestId).select('_id');
-  if (!request) {
-    throw new Error(`Consideration request not found: ${requestId}`);
+const populateRequests = (query) => query
+  .populate({
+    path: 'student',
+    populate: [
+      { path: 'user', select: 'name' },
+      { path: 'section', select: 'name code semester' },
+    ],
+  })
+  .populate({ path: 'tg', populate: { path: 'user', select: 'name' } })
+  .populate('tgReview.reviewedBy', 'name')
+  .populate('hodReview.reviewedBy', 'name');
+
+export const processConsiderationSyncBatch = async (requestIds) => {
+  if (!considerationsSpreadsheetId) {
+    throw new Error('Google Sheets considerations spreadsheet ID is not configured.');
   }
-  await syncApprovedConsiderations();
+  if (requestIds.length === 0) return;
+
+  const initialRequests = await populateRequests(
+    ConsiderationRequest.find({ _id: { $in: requestIds } })
+  );
+  const groupIds = initialRequests.map((request) => request.groupId).filter(Boolean);
+  const groupedRequests = groupIds.length > 0
+    ? await populateRequests(ConsiderationRequest.find({
+        groupId: { $in: groupIds },
+        _id: { $nin: initialRequests.map((request) => request._id) },
+      }))
+    : [];
+  const requests = [...initialRequests, ...groupedRequests];
+  const items = requests.map((request) => {
+    const requestData = getRequestRow(request);
+    const dateGroupTitle = getDateGroupTitle(requestData);
+    const dateKeys = getInclusiveDateKeys(request.startDate, request.endDate);
+    return {
+      row: requestData.row,
+      remove: request.status !== 'APPROVED_BY_HOD',
+      groupTitle: dateGroupTitle,
+      worksheets: [
+        { title: ALL_SECTIONS_TAB_TITLE, index: 0 },
+        { title: requestData.classTabTitle, index: 1 },
+        ...dateKeys.map((title) => ({
+          title,
+          grouped: true,
+          groupTitle: dateGroupTitle,
+        })),
+      ],
+    };
+  });
+
+  await syncRowsToWorksheets({
+    client: sheets,
+    spreadsheetId: considerationsSpreadsheetId,
+    items,
+    headers: CONSIDERATION_SHEET_HEADERS,
+    sortRows: compareRowsByDate([7, 8]),
+  });
+  console.info(`[Google Sheets] Synchronized ${items.length} consideration record(s) in a batch.`);
+};
+
+export const runConsiderationReconciliation = async () => syncApprovedConsiderations();
+
+export const syncConsiderationToSheet = async (requestId) => {
+  const request = await ConsiderationRequest.findById(requestId).select('_id updatedAt');
+  if (!request) throw new Error(`Consideration request not found: ${requestId}`);
+  await enqueueSheetsSync({
+    operation: 'CONSIDERATION',
+    recordId: request._id.toString(),
+    sourceUpdatedAt: request.updatedAt,
+  });
 };
 
 export const syncAllConsiderationsToSheets = async () => {
-  return syncApprovedConsiderations();
+  return enqueueSheetsSync({ operation: 'RECONCILE_CONSIDERATIONS', force: true });
 };

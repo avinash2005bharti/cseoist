@@ -245,7 +245,7 @@ emitQueueChanged('HOD', 'CONSIDERATION');
 // Sync newly submitted application to Google Sheets.
 try {
   await syncConsiderationToSheet(request._id);
-  console.log('[Google Sheets] New consideration synced successfully.');
+  console.log('[Google Sheets] New consideration queued successfully.');
 } catch (error) {
   console.error(
     '[Google Sheets Sync Error] New consideration:',
@@ -431,7 +431,7 @@ return request;
   for (const groupRequest of createdRequests) {
     try {
       await syncConsiderationToSheet(groupRequest._id);
-      console.log(`[Google Sheets] Group consideration ${groupRequest._id} synced successfully.`);
+      console.log(`[Google Sheets] Group consideration ${groupRequest._id} queued successfully.`);
     } catch (error) {
       console.error(
         '[Google Sheets Sync Error] Group consideration:',
@@ -1316,7 +1316,7 @@ emitQueueChanged('TG', 'CONSIDERATION');
 // MongoDB remains the source of truth.
 try {
   await syncConsiderationToSheet(request._id);
-  console.log('[Google Sheets] HOD decision synced successfully.');
+  console.log('[Google Sheets] HOD decision queued successfully.');
 } catch (error) {
   console.error(
     '[Google Sheets Sync Error] HOD decision:',

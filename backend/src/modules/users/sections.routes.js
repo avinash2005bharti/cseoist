@@ -11,18 +11,8 @@ import authorize from '../../middleware/authorize.js';
 import asyncHandler from '../../utils/asyncHandler.js';
 import { sendSuccess, sendCreated } from '../../utils/response.js';
 import ApiError from '../../utils/ApiError.js';
-import {
-  sheets,
-  considerationsSpreadsheetId,
-  leavesSpreadsheetId,
-} from '../../config/googleSheets.js';
-import {
-  ALL_SECTIONS_TAB_TITLE,
-  getClassTabTitle,
-} from '../googleSheets/sheets.utils.js';
-import { ensureWorksheetWithHeaders } from '../googleSheets/worksheetSync.js';
-import { CONSIDERATION_SHEET_HEADERS } from '../considerations/considerations.sheet.js';
-import { LEAVE_SHEET_HEADERS } from '../leaves/leaves.sheet.js';
+import { getClassTabTitle } from '../googleSheets/sheets.utils.js';
+import { enqueueSheetsSync } from '../googleSheets/syncService.js';
 
 const router = Router();
 
@@ -534,42 +524,14 @@ router.post(
       sectionName: destinationSection.name,
       sectionCode: destinationSection.code,
     });
-    const spreadsheetTargets = [
-      {
-        spreadsheetId: considerationsSpreadsheetId,
-        headers: CONSIDERATION_SHEET_HEADERS,
-        type: 'Considerations',
-      },
-      {
-        spreadsheetId: leavesSpreadsheetId,
-        headers: LEAVE_SHEET_HEADERS,
-        type: 'Leaves',
-      },
-    ];
-
-    for (const target of spreadsheetTargets) {
-      if (!target.spreadsheetId) continue;
-      try {
-        await ensureWorksheetWithHeaders({
-          client: sheets,
-          spreadsheetId: target.spreadsheetId,
-          title: ALL_SECTIONS_TAB_TITLE,
-          headers: target.headers,
-          index: 0,
-        });
-        await ensureWorksheetWithHeaders({
-          client: sheets,
-          spreadsheetId: target.spreadsheetId,
-          title: classTabTitle,
-          headers: target.headers,
-          index: 1,
-        });
-      } catch (error) {
-        console.error(
-          `[Google Sheets Sync Error] Could not create ${target.type} tab ${classTabTitle}:`,
-          error.message
-        );
-      }
+    try {
+      await enqueueSheetsSync({
+        operation: 'ENSURE_CLASS_TABS',
+        recordId: classTabTitle,
+        payload: { classTabTitle },
+      });
+    } catch (error) {
+      console.error(`[Google Sheets Sync Error] Could not queue section tabs ${classTabTitle}:`, error.message);
     }
 
     return sendSuccess(res, {

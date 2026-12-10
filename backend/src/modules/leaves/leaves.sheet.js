@@ -9,7 +9,8 @@ import {
   getRequestWorksheets,
   compareRowsByDate,
 } from '../googleSheets/sheets.utils.js';
-import { syncRowToWorksheets } from '../googleSheets/worksheetSync.js';
+import { syncRowsToWorksheets } from '../googleSheets/worksheetSync.js';
+import { enqueueSheetsSync } from '../googleSheets/syncService.js';
 
 export const LEAVE_SHEET_HEADERS = [
   'Leave ID',
@@ -41,33 +42,7 @@ const getClassSnapshot = (leave, student) => leave.classSnapshot?.semester
       sectionCode: student?.section?.code || '',
     };
 
-export const syncLeaveToSheet = async (leaveId) => {
-  if (!leavesSpreadsheetId) {
-    throw new Error('Set GOOGLE_SHEETS_LEAVES_SPREADSHEET_ID in backend/.env.');
-  }
-
-  const leave = await LeaveApplication.findById(leaveId)
-    .populate('applicant', 'name role')
-    .populate({
-      path: 'student',
-      populate: [
-        { path: 'user', select: 'name' },
-        { path: 'department', select: 'name' },
-        { path: 'section', select: 'name code semester' },
-      ],
-    })
-    .populate({
-      path: 'teacher',
-      populate: [
-        { path: 'user', select: 'name' },
-        { path: 'department', select: 'name' },
-      ],
-    });
-
-  if (!leave) {
-    throw new Error(`Leave application not found: ${leaveId}`);
-  }
-
+const getLeaveRow = (leave) => {
   const classSnapshot = getClassSnapshot(leave, leave.student);
   const classTabTitle = leave.applicantRole === 'STUDENT'
     ? getClassTabTitle(classSnapshot)
@@ -99,23 +74,78 @@ export const syncLeaveToSheet = async (leaveId) => {
     toIsoDateTime(decision.reviewedAt),
     decision.remarks || '',
   ];
-  const eventDates = getInclusiveDateKeys(leave.startDate, leave.endDate);
-  const worksheets = getRequestWorksheets(classTabTitle, eventDates);
+  return {
+    row,
+    worksheets: getRequestWorksheets(
+      classTabTitle,
+      getInclusiveDateKeys(leave.startDate, leave.endDate)
+    ),
+  };
+};
 
-  await syncRowToWorksheets({
+const populateLeaves = (query) => query
+  .populate('applicant', 'name role')
+  .populate({
+    path: 'student',
+    populate: [
+      { path: 'user', select: 'name' },
+      { path: 'department', select: 'name' },
+      { path: 'section', select: 'name code semester' },
+    ],
+  })
+  .populate({
+    path: 'teacher',
+    populate: [
+      { path: 'user', select: 'name' },
+      { path: 'department', select: 'name' },
+    ],
+  });
+
+export const processLeaveSyncBatch = async (leaveIds) => {
+  if (!leavesSpreadsheetId) {
+    throw new Error('Set GOOGLE_SHEETS_LEAVES_SPREADSHEET_ID in backend/.env.');
+  }
+  if (leaveIds.length === 0) return;
+
+  const leaves = await populateLeaves(LeaveApplication.find({ _id: { $in: leaveIds } }));
+  const items = leaves.map((leave) => getLeaveRow(leave));
+  await syncRowsToWorksheets({
     client: sheets,
     spreadsheetId: leavesSpreadsheetId,
-    worksheets,
+    items,
     headers: LEAVE_SHEET_HEADERS,
-    row,
     sortRows: compareRowsByDate([7, 8]),
+  });
+  console.info(`[Google Sheets] Synchronized ${items.length} leave record(s) in a batch.`);
+};
+
+export const syncLeaveToSheet = async (leaveId) => {
+  const leave = await LeaveApplication.findById(leaveId).select('_id updatedAt');
+  if (!leave) throw new Error(`Leave application not found: ${leaveId}`);
+  await enqueueSheetsSync({
+    operation: 'LEAVE',
+    recordId: leave._id.toString(),
+    sourceUpdatedAt: leave.updatedAt,
   });
 };
 
-export const syncAllLeavesToSheets = async () => {
-  const leaves = await LeaveApplication.find().select('_id').sort({ createdAt: 1 });
-  for (const leave of leaves) {
-    await syncLeaveToSheet(leave._id);
+export const runLeaveReconciliation = async () => {
+  let processed = 0;
+  for (;;) {
+    const leaves = await LeaveApplication.find()
+      .select('_id')
+      .sort({ createdAt: 1, _id: 1 })
+      .skip(processed)
+      .limit(200)
+      .lean();
+    const leaveIds = leaves.map((leave) => leave._id.toString());
+    if (leaveIds.length === 0) break;
+    await processLeaveSyncBatch(leaveIds);
+    processed += leaveIds.length;
   }
-  return leaves.length;
+  return processed;
+};
+
+export const syncAllLeavesToSheets = async () => {
+  return enqueueSheetsSync({ operation: 'RECONCILE_LEAVES', force: true });
 };

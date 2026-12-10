@@ -30,7 +30,7 @@ const LEAVE_EXPIRY_REMARKS = 'Automatically rejected because the leave dates pas
 const syncLeaveBestEffort = async (leaveId, action) => {
   try {
     await syncLeaveToSheet(leaveId);
-    console.log(`[Google Sheets] ${action} synced successfully.`);
+    console.log(`[Google Sheets] ${action} queued successfully.`);
   } catch (error) {
     console.error(`[Google Sheets Sync Error] ${action}:`, error.message);
   }
