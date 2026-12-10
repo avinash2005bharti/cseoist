@@ -8,6 +8,7 @@ import {
   getInclusiveDateKeys,
   getRequestWorksheets,
   compareRowsByDate,
+  toSheetDateValue,
 } from '../googleSheets/sheets.utils.js';
 import { syncRowsToWorksheets } from '../googleSheets/worksheetSync.js';
 import { enqueueSheetsSync } from '../googleSheets/syncService.js';
@@ -32,7 +33,7 @@ export const LEAVE_SHEET_HEADERS = [
   'Decision Remarks',
 ];
 
-const toIsoDateTime = (date) => (date ? new Date(date).toISOString() : '');
+const toSheetDateTime = (date) => (date ? toSheetDateValue(new Date(date)) : '');
 
 const getClassSnapshot = (leave, student) => leave.classSnapshot?.semester
   ? leave.classSnapshot
@@ -63,15 +64,15 @@ const getLeaveRow = (leave) => {
     departmentName,
     leave.applicantRole === 'STUDENT' ? (classSnapshot.semester ?? '') : '',
     leave.applicantRole === 'STUDENT' ? classTabTitle : '',
-    toIsoDateTime(leave.createdAt),
-    leave.startDate || '',
-    leave.endDate || '',
+    toSheetDateTime(leave.createdAt),
+    toSheetDateValue(leave.startDate),
+    toSheetDateValue(leave.endDate),
     leave.leaveType || '',
     leave.totalDays ?? '',
     (leave.totalDays || 1) * 8,
     leave.finalReview?.approvedPeriods ?? '',
     leave.status || '',
-    toIsoDateTime(decision.reviewedAt),
+    toSheetDateTime(decision.reviewedAt),
     decision.remarks || '',
   ];
   return {

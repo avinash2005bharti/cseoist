@@ -12,6 +12,7 @@ import {
   getInclusiveDateKeys,
   getRequestWorksheets,
   getSectionLabel,
+  toSheetDateValue,
   formatPeriodList,
   isDateInRange,
   sortDateTabTitlesDescending,
@@ -184,6 +185,22 @@ test('expands inclusive event date ranges into ISO worksheet names', () => {
   assert.throws(() => getInclusiveDateKeys('2026-02-31', '2026-03-01'), /Invalid Google Sheets date range/);
 });
 
+test('converts sheet dates to numeric values for dd/mm/yyyy display and chronological sorting', () => {
+  const date = toSheetDateValue('2026-12-10');
+  const timestamp = toSheetDateValue('2026-12-10T17:35:12.000Z');
+  const expected = Date.UTC(2026, 11, 10) / 86_400_000 + 25_569;
+  assert.equal(date, expected);
+  assert.ok(Math.abs(
+    timestamp - (expected + (17 * 3600 + 35 * 60 + 12) / 86_400)
+  ) < 1e-8);
+
+  const rows = [
+    ['newer', timestamp],
+    ['older', toSheetDateValue('2026-12-09T08:15:00.000Z')],
+  ];
+  assert.deepEqual(rows.sort(compareRowsByDate([1])).map((row) => row[0]), ['older', 'newer']);
+});
+
 test('matches event dates inclusively and groups date-sheet rows by semester and section', () => {
   assert.equal(isDateInRange('2026-12-09', '2026-12-08', '2026-12-10'), true);
   assert.equal(isDateInRange('2026-12-11', '2026-12-08', '2026-12-10'), false);
@@ -273,8 +290,27 @@ test('creates overview, class, and date tabs and upserts records in date order',
       && request.autoResizeDimensions.dimensions.endIndex === headers.length
   )));
   assert.ok(fake.formattingRequests.some((request) => (
-    request.updateDimensionProperties?.properties.pixelSize === 320
+    request.repeatCell?.cell.userEnteredFormat.textFormat?.bold === true
+      && request.repeatCell.cell.userEnteredFormat.backgroundColor?.red === 0.84
   )));
+  assert.ok(fake.formattingRequests.some((request) => (
+    request.repeatCell?.cell.userEnteredFormat.numberFormat?.pattern === 'dd/mm/yyyy'
+  )));
+  const clipIndex = fake.formattingRequests.findIndex((request) => (
+    request.repeatCell?.cell.userEnteredFormat.wrapStrategy === 'CLIP'
+  ));
+  const resizeIndex = fake.formattingRequests.findIndex((request) => (
+    request.autoResizeDimensions?.dimensions.dimension === 'COLUMNS'
+  ));
+  const wrapIndex = fake.formattingRequests.findIndex((request, index) => (
+    index > resizeIndex
+      && request.repeatCell?.cell.userEnteredFormat.wrapStrategy === 'WRAP'
+  ));
+  assert.ok(clipIndex >= 0 && clipIndex < resizeIndex && resizeIndex < wrapIndex);
+  assert.equal(
+    fake.formattingRequests.some((request) => request.updateDimensionProperties),
+    false
+  );
 });
 
 test('batches multiple new rows and makes repeated upserts idempotent', async () => {
@@ -512,24 +548,14 @@ test('replaces grouped date-sheet contents and formats semester headings', async
   assert.ok(fake.formattingRequests.some((request) => request.mergeCells?.mergeType === 'MERGE_ALL'));
   assert.ok(fake.formattingRequests.some((request) => request.unmergeCells));
   assert.ok(fake.formattingRequests.some((request) => (
-    request.updateDimensionProperties?.range.startIndex === 1
-      && request.updateDimensionProperties.properties.pixelSize === 180
+    request.repeatCell?.cell.userEnteredFormat.textFormat?.bold === true
+      && request.repeatCell.cell.userEnteredFormat.backgroundColor?.red === 0.84
   )));
   assert.ok(fake.formattingRequests.some((request) => (
-    request.updateDimensionProperties?.range.startIndex === 2
-      && request.updateDimensionProperties.properties.pixelSize === 220
+    request.repeatCell?.cell.userEnteredFormat.numberFormat?.pattern === 'dd/mm/yyyy'
   )));
   assert.ok(fake.formattingRequests.some((request) => (
-    request.updateDimensionProperties?.range.startIndex === 3
-      && request.updateDimensionProperties.properties.pixelSize === 190
-  )));
-  assert.ok(fake.formattingRequests.some((request) => (
-    request.updateDimensionProperties?.range.startIndex === 4
-      && request.updateDimensionProperties.properties.pixelSize === 160
-  )));
-  assert.ok(fake.formattingRequests.some((request) => (
-    request.updateDimensionProperties?.range.startIndex === 5
-      && request.updateDimensionProperties.properties.pixelSize === 160
+    request.autoResizeDimensions?.dimensions.dimension === 'COLUMNS'
   )));
 
   const writesBeforeNoopReconcile = fake.updates.length;

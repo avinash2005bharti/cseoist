@@ -41,6 +41,15 @@ export const getRequestWorksheets = (classTabTitle, dateKeys) => [
   ...dateKeys.map((date) => ({ title: date })),
 ];
 
+export const toSheetDateValue = (value) => {
+  if (!value) return '';
+  const timestamp = value instanceof Date ? value.getTime() : Date.parse(String(value));
+  if (!Number.isFinite(timestamp)) {
+    throw new Error(`Invalid date for Google Sheets: ${String(value)}`);
+  }
+  return timestamp / 86_400_000 + 25_569;
+};
+
 export const getInclusiveDateKeys = (startDate, endDate) => {
   const start = String(startDate || '');
   const end = String(endDate || start);
@@ -67,9 +76,34 @@ export const getInclusiveDateKeys = (startDate, endDate) => {
   return dates;
 };
 
+const normalizeDateForComparison = (value) => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return (value - 25_569) * 86_400_000;
+  }
+  if (!value) return Number.NEGATIVE_INFINITY;
+  const date = String(value || '');
+  const match = date.match(/^(\d{2})\/(\d{2})\/(\d{4})(?: (\d{2}):(\d{2}):(\d{2}))?$/);
+  if (match) {
+    return Date.UTC(
+      Number(match[3]),
+      Number(match[2]) - 1,
+      Number(match[1]),
+      Number(match[4] || 0),
+      Number(match[5] || 0),
+      Number(match[6] || 0)
+    );
+  }
+  const timestamp = Date.parse(date);
+  return Number.isFinite(timestamp) ? timestamp : date;
+};
+
 export const compareRowsByDate = (dateIndexes) => (left, right) => {
   for (const index of dateIndexes) {
-    const difference = String(left[index] || '').localeCompare(String(right[index] || ''));
+    const leftValue = normalizeDateForComparison(left[index]);
+    const rightValue = normalizeDateForComparison(right[index]);
+    const difference = typeof leftValue === 'number' && typeof rightValue === 'number'
+      ? leftValue - rightValue
+      : String(leftValue).localeCompare(String(rightValue));
     if (difference) return difference;
   }
   return String(left[0] || '').localeCompare(String(right[0] || ''));

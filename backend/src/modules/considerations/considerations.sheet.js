@@ -10,6 +10,7 @@ import {
   getInclusiveDateKeys,
   getSectionLabel,
   compareRowsByDateDescending,
+  toSheetDateValue,
   formatPeriodList,
   isDateInRange,
   sortDateTabTitlesDescending,
@@ -47,7 +48,7 @@ export const CONSIDERATION_SHEET_HEADERS = [
   'Decision Date',
 ];
 
-const toIsoDateTime = (date) => (date ? new Date(date).toISOString() : '');
+const toSheetDateTime = (date) => (date ? toSheetDateValue(new Date(date)) : '');
 
 const getDecisionLabel = (status) => {
   const labels = {
@@ -84,9 +85,9 @@ const getRequestRow = (request) => {
       classSnapshot.semester ?? '',
       request.eventTitle || '',
       request.eventType || '',
-      toIsoDateTime(request.createdAt),
-      request.startDate || '',
-      request.endDate || '',
+      toSheetDateTime(request.createdAt),
+      toSheetDateValue(request.startDate),
+      toSheetDateValue(request.endDate),
       [request.timeFrom, request.timeTo].filter(Boolean).join(' - '),
       formatPeriodList(request.selectedPeriods),
       request.hodReview?.approvedPeriods ?? '',
@@ -94,7 +95,7 @@ const getRequestRow = (request) => {
       request.hodReview?.remarks || request.description || '',
       request.tg?.user?.name || 'Not assigned',
       request.hodReview?.reviewedBy?.name || 'HOD',
-      toIsoDateTime(request.hodReview?.reviewedAt || request.tgReview?.reviewedAt),
+      toSheetDateTime(request.hodReview?.reviewedAt || request.tgReview?.reviewedAt),
     ],
   };
 };
