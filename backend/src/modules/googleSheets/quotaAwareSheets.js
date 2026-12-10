@@ -3,8 +3,21 @@ import SystemSetting from '../../models/SystemSetting.js';
 
 const REQUEST_LIMIT = 40;
 const WINDOW_MS = 60 * 1000;
-const MAX_429_RETRIES = 5;
+const MAX_RETRIES = 5;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const NETWORK_ERROR_CODES = new Set([
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
 
 const getHeader = (headers, name) => (
   typeof headers?.get === 'function'
@@ -24,11 +37,32 @@ const getRetryAfterMs = (error) => {
 };
 
 const isRateLimitError = (error) => {
-  const status = Number(error.response?.status || error.code);
+  const status = Number(error?.response?.status || error?.status || error?.code);
   return status === 429 || (
     status === 403
-    && /rateLimitExceeded|userRateLimitExceeded/i.test(JSON.stringify(error.response?.data || {}))
+    && /rateLimitExceeded|userRateLimitExceeded/i.test(JSON.stringify(error?.response?.data || {}))
   );
+};
+
+export const isRetryableGoogleSheetsError = (error) => {
+  const message = String(error?.message || '');
+  if (/proxy invariant|read-only and non-configurable data property/i.test(message)) return false;
+  if (isRateLimitError(error)) return true;
+
+  const status = Number(error?.response?.status || error?.status || error?.code);
+  if (status) return [408, 425, 500, 502, 503, 504].includes(status);
+
+  let current = error;
+  while (current) {
+    if (NETWORK_ERROR_CODES.has(String(current.code || '').toUpperCase())) return true;
+    if (/Mongo(Network|ServerSelection)Error/.test(String(current.name || ''))) return true;
+    if (['AbortError', 'FetchError'].includes(String(current.name || ''))) return true;
+    current = current.cause;
+  }
+  if (error instanceof TypeError || error instanceof ReferenceError || error instanceof SyntaxError) {
+    return false;
+  }
+  return false;
 };
 
 const reserveWriteSlot = async () => {
@@ -109,50 +143,49 @@ const acquireWriteSlot = async () => {
   }
 };
 
-export const retryGoogleSheetsWrite = async (operation, request, pause = sleep) => {
+const retryGoogleSheetsRequest = async (
+  operation,
+  request,
+  pause = sleep,
+  shouldRetry = isRetryableGoogleSheetsError,
+) => {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await operation();
     } catch (error) {
-      if (!isRateLimitError(error) || attempt >= MAX_429_RETRIES) throw error;
+      if (!shouldRetry(error) || attempt >= MAX_RETRIES) throw error;
 
       const retryAfterMs = getRetryAfterMs(error);
       const exponentialDelay = Math.min(30_000, 1000 * (2 ** attempt));
       const delayMs = retryAfterMs === null
         ? Math.floor(exponentialDelay / 2 + Math.random() * exponentialDelay)
         : retryAfterMs + Math.floor(Math.random() * 500);
-      console.warn(`[Google Sheets] HTTP 429 for ${request}; retry ${attempt + 1}/${MAX_429_RETRIES} in ${delayMs}ms.`);
+      const status = Number(error.response?.status || error.status || error.code) || 'network';
+      console.warn(`[Google Sheets] Transient ${status} failure for ${request}; retry ${attempt + 1}/${MAX_RETRIES} in ${delayMs}ms.`);
       await pause(delayMs);
     }
   }
 };
 
-export const runQuotaAwareWrite = async (operation, request) => retryGoogleSheetsWrite(async () => {
-  await acquireWriteSlot();
-  console.info(`[Google Sheets] API write request: ${request}.`);
-  return operation();
-}, request);
+export const retryGoogleSheetsWrite = retryGoogleSheetsRequest;
+export const runGoogleSheetsRequest = (operation, request, pause = sleep) => (
+  retryGoogleSheetsRequest(operation, request, pause)
+);
 
-const WRITE_METHODS = new Set(['append', 'batchClear', 'batchUpdate', 'clear', 'update']);
-
-const createSheetsProxy = (target, path = '') => new Proxy(target, {
-  get(object, property, receiver) {
-    const value = Reflect.get(object, property, receiver);
-    const methodPath = path ? `${path}.${String(property)}` : String(property);
-    const isWriteMethod = (
-      methodPath === 'spreadsheets.batchUpdate'
-      || (methodPath.startsWith('spreadsheets.values.') && WRITE_METHODS.has(String(property)))
-    );
-
-    if (typeof value === 'function' && isWriteMethod) {
-      return (...args) => runQuotaAwareWrite(
-        () => Reflect.apply(value, object, args),
-        methodPath
-      );
-    }
-    if (value && typeof value === 'object') return createSheetsProxy(value, methodPath);
-    return value;
+export const runQuotaAwareWrite = async (
+  operation,
+  request,
+  { retryAmbiguous = true } = {},
+) => retryGoogleSheetsRequest(
+  async () => {
+    await acquireWriteSlot();
+    console.info(`[Google Sheets] API write request: ${request}.`);
+    return operation();
   },
-});
-
-export default createSheetsProxy;
+  request,
+  sleep,
+  (error) => (
+    isRetryableGoogleSheetsError(error)
+    && (retryAmbiguous || isRateLimitError(error))
+  ),
+);

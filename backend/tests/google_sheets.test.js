@@ -1,8 +1,12 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { types } from 'node:util';
+import { sheets } from '../src/config/googleSheets.js';
+import SystemSetting from '../src/models/SystemSetting.js';
 import {
   ALL_SECTIONS_TAB_TITLE,
   compareRowsByDate,
+  compareRowsByDateDescending,
   buildGroupedDateSheetRows,
   getClassTabTitle,
   getInclusiveDateKeys,
@@ -10,6 +14,7 @@ import {
   getSectionLabel,
   formatPeriodList,
   isDateInRange,
+  sortDateTabTitlesDescending,
   semesterToRoman,
 } from '../src/modules/googleSheets/sheets.utils.js';
 import {
@@ -17,8 +22,28 @@ import {
   syncRowsToWorksheets,
   syncRowToWorksheets,
 } from '../src/modules/googleSheets/worksheetSync.js';
-import { retryGoogleSheetsWrite } from '../src/modules/googleSheets/quotaAwareSheets.js';
-import { CONSIDERATION_SHEET_HEADERS } from '../src/modules/considerations/considerations.sheet.js';
+import {
+  isRetryableGoogleSheetsError,
+  retryGoogleSheetsWrite,
+  runGoogleSheetsRequest,
+  runQuotaAwareWrite,
+} from '../src/modules/googleSheets/quotaAwareSheets.js';
+import {
+  CONSIDERATION_SHEET_HEADERS,
+  reorderConsiderationDateTabs,
+} from '../src/modules/considerations/considerations.sheet.js';
+
+beforeEach((t) => {
+  t.mock.method(SystemSetting.collection, 'findOneAndUpdate', async (_filter, pipeline) => {
+    const [reservation] = pipeline[1].$set['value.requests'].$cond[1].$concatArrays[1];
+    return {
+      value: {
+        key: 'google_sheets_write_quota',
+        value: { requests: [reservation] },
+      },
+    };
+  });
+});
 
 const makeFakeSheets = () => {
   const tabs = [];
@@ -112,6 +137,43 @@ test('maps semester and section snapshots to Roman numeral worksheet names', () 
   assert.ok(CONSIDERATION_SHEET_HEADERS.includes('Periods Applied'));
   assert.equal(formatPeriodList(['P1', 'P2', 'P3']), 'P1, P2, P3');
   assert.equal(formatPeriodList([]), 'Not recorded');
+  assert.deepEqual(sortDateTabTitlesDescending(['2026-12-01', '2026-12-10', '2026-11-30']), [
+    '2026-12-10',
+    '2026-12-01',
+    '2026-11-30',
+  ]);
+});
+
+test('exports the reusable Google Sheets client without wrapping its resource objects', () => {
+  assert.equal(types.isProxy(sheets), false);
+  assert.equal(types.isProxy(sheets.spreadsheets), false);
+  assert.equal(sheets.spreadsheets, Object.getOwnPropertyDescriptor(sheets, 'spreadsheets')?.value);
+});
+
+test('moves date tabs to newest-first order without changing non-date tab order', async (t) => {
+  const updates = [];
+  t.mock.method(sheets.spreadsheets, 'get', async () => ({
+    data: {
+      sheets: [
+        { properties: { sheetId: 1, title: ALL_SECTIONS_TAB_TITLE } },
+        { properties: { sheetId: 2, title: '2026-12-01' } },
+        { properties: { sheetId: 3, title: 'V-B' } },
+        { properties: { sheetId: 4, title: '2026-12-10' } },
+        { properties: { sheetId: 5, title: 'Sheet1' } },
+      ],
+    },
+  }));
+  t.mock.method(sheets.spreadsheets, 'batchUpdate', async (parameters) => {
+    updates.push(parameters.requestBody.requests);
+    return { data: {} };
+  });
+
+  await reorderConsiderationDateTabs();
+
+  assert.deepEqual(updates[0].map((request) => [
+    request.updateSheetProperties.properties.sheetId,
+    request.updateSheetProperties.properties.index,
+  ]), [[1, 0], [3, 1], [5, 2], [4, 3], [2, 4]]);
 });
 
 test('expands inclusive event date ranges into ISO worksheet names', () => {
@@ -158,6 +220,17 @@ test('sorts sheet rows by application date and then event date', () => {
   ]);
 });
 
+test('sorts consideration rows newest-first for overview and section worksheets', () => {
+  const rows = [
+    ['older', '', '2026-12-08T10:00:00.000Z', '2026-12-09'],
+    ['newer', '', '2026-12-09T10:00:00.000Z', '2026-12-10'],
+  ];
+  assert.deepEqual(rows.sort(compareRowsByDateDescending([2, 3])).map((row) => row[0]), [
+    'newer',
+    'older',
+  ]);
+});
+
 test('creates overview, class, and date tabs and upserts records in date order', async () => {
   const fake = makeFakeSheets();
   const headers = ['ID', 'Name', 'Application Date', 'Event Date', 'Reason / Description'];
@@ -196,6 +269,10 @@ test('creates overview, class, and date tabs and upserts records in date order',
       && request.autoResizeDimensions.dimensions.endIndex === 3
   )));
   assert.ok(fake.formattingRequests.some((request) => (
+    request.autoResizeDimensions?.dimensions.dimension === 'COLUMNS'
+      && request.autoResizeDimensions.dimensions.endIndex === headers.length
+  )));
+  assert.ok(fake.formattingRequests.some((request) => (
     request.updateDimensionProperties?.properties.pixelSize === 320
   )));
 });
@@ -212,6 +289,50 @@ test('batches multiple new rows and makes repeated upserts idempotent', async ()
     spreadsheetId: 'spreadsheet',
     items,
     headers,
+  });
+
+  test('creates the missing V-B tab and appends the consideration there', async () => {
+    const fake = makeFakeSheets();
+    const headers = ['Request ID', 'Student Name'];
+    await syncRowsToWorksheets({
+      client: fake.client,
+      spreadsheetId: 'spreadsheet-missing-vb',
+      headers,
+      items: [{
+        row: ['request-vb', 'Student V'],
+        worksheets: [
+          { title: ALL_SECTIONS_TAB_TITLE, index: 0 },
+          { title: getClassTabTitle({ semester: 5, sectionCode: 'CSE-B' }), index: 1 },
+        ],
+      }],
+    });
+
+    assert.ok(fake.tabs.some((tab) => tab.properties.title === 'V-B'));
+    assert.deepEqual(fake.data.get('V-B'), [headers, ['request-vb', 'Student V']]);
+  });
+
+  test('serializes simultaneous upserts and updates approved rows before removing rejected records', async () => {
+    const fake = makeFakeSheets();
+    const headers = ['Request ID', 'Status'];
+    const worksheets = [{ title: 'V-B', index: 1 }];
+    const sync = (row, remove = false) => syncRowsToWorksheets({
+      client: fake.client,
+      spreadsheetId: 'spreadsheet-concurrent-upserts',
+      headers,
+      items: [{ row, remove, worksheets }],
+    });
+
+    await Promise.all([
+      sync(['request-approval', 'Approved']),
+      sync(['request-approval', 'Approved']),
+    ]);
+    assert.deepEqual(fake.data.get('V-B'), [headers, ['request-approval', 'Approved']]);
+
+    await sync(['request-approval', 'Approved - updated']);
+    assert.deepEqual(fake.data.get('V-B')[1], ['request-approval', 'Approved - updated']);
+
+    await sync(['request-approval', 'Rejected'], true);
+    assert.equal(fake.data.get('V-B').some((row) => row?.[0] === 'request-approval'), false);
   });
 
   await sync();
@@ -296,6 +417,54 @@ test('does not retry HTTP 429 indefinitely', async () => {
     throw error;
   }, 'values.batchUpdate', async () => {}), /Rate limited/);
   assert.equal(attempts, 6);
+});
+
+test('retries transient server and network errors but fails permanent errors immediately', async () => {
+  let attempts = 0;
+  const result = await runGoogleSheetsRequest(async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      const error = new Error('Service unavailable');
+      error.response = { status: 503 };
+      throw error;
+    }
+    return 'read succeeded';
+  }, 'spreadsheets.values.get', async () => {});
+
+  assert.equal(result, 'read succeeded');
+  assert.equal(attempts, 2);
+
+  const networkError = new Error('Connection reset');
+  networkError.code = 'ECONNRESET';
+  assert.equal(isRetryableGoogleSheetsError(networkError), true);
+  const fetchError = new TypeError('Fetch failed');
+  fetchError.cause = networkError;
+  assert.equal(isRetryableGoogleSheetsError(fetchError), true);
+  const serverError = new Error('Internal server error');
+  serverError.response = { status: 500 };
+  assert.equal(isRetryableGoogleSheetsError(serverError), true);
+
+  const invalidIdError = new Error('Requested entity was not found');
+  invalidIdError.response = { status: 404 };
+  assert.equal(isRetryableGoogleSheetsError(invalidIdError), false);
+
+  attempts = 0;
+  await assert.rejects(runGoogleSheetsRequest(async () => {
+    attempts += 1;
+    throw new TypeError("'get' on proxy: property 'spreadsheets' is read-only");
+  }, 'spreadsheets.get', async () => {}), /on proxy/);
+  assert.equal(attempts, 1);
+});
+
+test('does not blindly retry an ambiguous append after a network timeout', async () => {
+  let attempts = 0;
+  await assert.rejects(runQuotaAwareWrite(async () => {
+    attempts += 1;
+    const error = new Error('Connection reset after append');
+    error.code = 'ECONNRESET';
+    throw error;
+  }, 'spreadsheets.values.append', { retryAmbiguous: false }), /Connection reset/);
+  assert.equal(attempts, 1);
 });
 
 test('replaces grouped date-sheet contents and formats semester headings', async () => {

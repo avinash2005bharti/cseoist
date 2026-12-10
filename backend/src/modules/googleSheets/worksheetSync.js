@@ -1,6 +1,14 @@
+import {
+  runGoogleSheetsRequest,
+  runQuotaAwareWrite,
+} from './quotaAwareSheets.js';
+
 const locks = new Map();
 const worksheetCache = new Map();
 const WORKSHEET_CACHE_MS = 60 * 1000;
+
+const readRequest = (operation, name) => runGoogleSheetsRequest(operation, name);
+const writeRequest = (operation, name, options) => runQuotaAwareWrite(operation, name, options);
 
 const columnName = (columnNumber) => {
   let number = columnNumber;
@@ -25,10 +33,10 @@ const ensureWorksheet = async (client, spreadsheetId, title, index) => {
   if (cached && cached.expiresAt > Date.now()) return cached.sheet;
 
   const getSheets = async () => {
-    const response = await client.spreadsheets.get({
+    const response = await readRequest(() => client.spreadsheets.get({
       spreadsheetId,
       fields: 'sheets.properties(sheetId,title)',
-    });
+    }), 'spreadsheets.get');
     return response.data.sheets || [];
   };
 
@@ -39,7 +47,7 @@ const ensureWorksheet = async (client, spreadsheetId, title, index) => {
   }
 
   try {
-    await client.spreadsheets.batchUpdate({
+    await writeRequest(() => client.spreadsheets.batchUpdate({
       spreadsheetId,
       requestBody: {
         requests: [{
@@ -51,7 +59,7 @@ const ensureWorksheet = async (client, spreadsheetId, title, index) => {
           },
         }],
       },
-    });
+    }), 'spreadsheets.batchUpdate addSheet');
   } catch (error) {
     sheet = (await getSheets()).find((item) => item.properties?.title === title);
     if (!sheet) throw error;
@@ -265,18 +273,18 @@ const formatWorksheet = async ({
     });
   }
 
-  await client.spreadsheets.batchUpdate({
+  await writeRequest(() => client.spreadsheets.batchUpdate({
     spreadsheetId,
     requestBody: { requests },
-  });
+  }), 'spreadsheets.batchUpdate formatWorksheet');
 };
 
 const readWorksheetRows = async (client, spreadsheetId, title, headers) => {
   const lastColumn = columnName(headers.length);
-  const response = await client.spreadsheets.values.get({
+  const response = await readRequest(() => client.spreadsheets.values.get({
     spreadsheetId,
     range: `${quoteTitle(title)}!A:${lastColumn}`,
-  });
+  }), 'spreadsheets.values.get');
   return response.data.values || [];
 };
 
@@ -337,25 +345,25 @@ export const replaceWorksheetContents = async ({
     }
 
     if (changedRanges.length > 0) {
-      await client.spreadsheets.values.batchUpdate({
+      await writeRequest(() => client.spreadsheets.values.batchUpdate({
         spreadsheetId,
         requestBody: { valueInputOption: 'RAW', data: changedRanges },
-      });
+      }), 'spreadsheets.values.batchUpdate');
     }
     if (rows.length > existingRows.length) {
-      await client.spreadsheets.values.append({
+      await writeRequest(() => client.spreadsheets.values.append({
         spreadsheetId,
         range: `${quotedTitle}!A:${columnName(headers.length)}`,
         valueInputOption: 'RAW',
         insertDataOption: 'INSERT_ROWS',
         requestBody: { values: rows.slice(existingRows.length) },
-      });
+      }), 'spreadsheets.values.append', { retryAmbiguous: false });
     } else if (existingRows.length > rows.length) {
       const clearRanges = [`${quotedTitle}!A${rows.length + 1}:${columnName(headers.length)}${existingRows.length}`];
-      await client.spreadsheets.values.batchClear({
+      await writeRequest(() => client.spreadsheets.values.batchClear({
         spreadsheetId,
         requestBody: { ranges: clearRanges },
-      });
+      }), 'spreadsheets.values.batchClear');
     }
     if (changedRanges.length > 0 || existingRows.length !== rows.length) {
       await formatWorksheet({
@@ -403,20 +411,20 @@ export const ensureWorksheetWithHeaders = async ({
 
   const lastColumn = columnName(headers.length);
   const quotedTitle = quoteTitle(title);
-  const response = await client.spreadsheets.values.get({
+  const response = await readRequest(() => client.spreadsheets.values.get({
     spreadsheetId,
     range: `${quotedTitle}!A:${lastColumn}`,
-  });
+  }), 'spreadsheets.values.get');
   let existingRows = response.data.values || [];
   let createdHeader = false;
 
   if (existingRows.length === 0) {
-    await client.spreadsheets.values.update({
+    await writeRequest(() => client.spreadsheets.values.update({
       spreadsheetId,
       range: `${quotedTitle}!A1`,
       valueInputOption: 'RAW',
       requestBody: { values: [headers] },
-    });
+    }), 'spreadsheets.values.update headers');
     existingRows = [headers];
     createdHeader = true;
     await formatWorksheet({
@@ -543,19 +551,19 @@ export const syncRowsToWorksheets = async ({
           rowValuesEqual(row, sortedRows[index])
         ));
         if (!existingRowsKeepOrder) {
-          await client.spreadsheets.values.update({
+          await writeRequest(() => client.spreadsheets.values.update({
             spreadsheetId,
             range: `${quotedTitle}!A2:${lastColumn}`,
             valueInputOption: 'RAW',
             requestBody: { values: sortedRows },
-          });
+          }), 'spreadsheets.values.update sorted rows');
           if (currentRows.length > sortedRows.length) {
-            await client.spreadsheets.values.batchClear({
+            await writeRequest(() => client.spreadsheets.values.batchClear({
               spreadsheetId,
               requestBody: {
                 ranges: [`${quotedTitle}!A${sortedRows.length + 2}:${lastColumn}${currentRows.length + 1}`],
               },
-            });
+            }), 'spreadsheets.values.batchClear removed rows');
           }
           await formatWorksheet({
             client,
@@ -570,18 +578,18 @@ export const syncRowsToWorksheets = async ({
       }
 
       if (updates.length > 0) {
-        await client.spreadsheets.values.batchUpdate({
+        await writeRequest(() => client.spreadsheets.values.batchUpdate({
           spreadsheetId,
           requestBody: { valueInputOption: 'RAW', data: updates },
-        });
+        }), 'spreadsheets.values.batchUpdate');
       }
       if (removals.length > 0) {
-        await client.spreadsheets.values.batchClear({
+        await writeRequest(() => client.spreadsheets.values.batchClear({
           spreadsheetId,
           requestBody: {
             ranges: removals.map((index) => `${quotedTitle}!A${index + 1}:${lastColumn}${index + 1}`),
           },
-        });
+        }), 'spreadsheets.values.batchClear');
       }
 
       let appendedRows = [];
@@ -624,13 +632,13 @@ export const syncRowsToWorksheets = async ({
           appendedRows = additions.map((item) => item.row);
         }
 
-        await client.spreadsheets.values.append({
+        await writeRequest(() => client.spreadsheets.values.append({
           spreadsheetId,
           range: `${quotedTitle}!A:${lastColumn}`,
           valueInputOption: 'RAW',
           insertDataOption: 'INSERT_ROWS',
           requestBody: { values: appendedRows },
-        });
+        }), 'spreadsheets.values.append', { retryAmbiguous: false });
       }
 
       if (updates.length > 0 || additions.length > 0) {
@@ -663,6 +671,15 @@ export const syncRowsToWorksheets = async ({
               dimension: 'ROWS',
               startIndex: firstChangedRow,
               endIndex: Math.max(firstChangedRow + 1, lastChangedRow),
+            },
+          },
+        }, {
+          autoResizeDimensions: {
+            dimensions: {
+              sheetId,
+              dimension: 'COLUMNS',
+              startIndex: 0,
+              endIndex: headers.length,
             },
           },
         }];
@@ -743,10 +760,10 @@ export const syncRowsToWorksheets = async ({
             },
           });
         }
-        await client.spreadsheets.batchUpdate({
+        await writeRequest(() => client.spreadsheets.batchUpdate({
           spreadsheetId,
           requestBody: { requests },
-        });
+        }), 'spreadsheets.batchUpdate formatRows');
       }
     });
 

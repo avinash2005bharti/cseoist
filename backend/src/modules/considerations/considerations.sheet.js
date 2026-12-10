@@ -9,11 +9,16 @@ import {
   getClassTabTitle,
   getInclusiveDateKeys,
   getSectionLabel,
-  compareRowsByDate,
+  compareRowsByDateDescending,
   formatPeriodList,
   isDateInRange,
+  sortDateTabTitlesDescending,
   semesterToRoman,
 } from '../googleSheets/sheets.utils.js';
+import {
+  runGoogleSheetsRequest,
+  runQuotaAwareWrite,
+} from '../googleSheets/quotaAwareSheets.js';
 import {
   replaceWorksheetContents,
   syncRowsToWorksheets,
@@ -110,6 +115,40 @@ const getDateGroupTitle = (requestData) => (
   `SEMESTER ${semesterToRoman(requestData.classSnapshot.semester) || 'UNASSIGNED'} - SECTION ${requestData.sectionLabel || 'UNASSIGNED'}`
 );
 
+export const reorderConsiderationDateTabs = async () => {
+  const response = await runGoogleSheetsRequest(() => sheets.spreadsheets.get({
+    spreadsheetId: considerationsSpreadsheetId,
+    fields: 'sheets.properties(sheetId,title,index)',
+  }), 'spreadsheets.get reorder date tabs');
+  const tabs = response.data.sheets || [];
+  const dateTabs = tabs.filter((sheet) => /^\d{4}-\d{2}-\d{2}$/.test(sheet.properties?.title || ''));
+  if (dateTabs.length < 2) return;
+
+  const dateTitles = new Set(dateTabs.map((sheet) => sheet.properties.title));
+  const nonDateTabs = tabs.filter((sheet) => !dateTitles.has(sheet.properties?.title));
+  const orderedTabs = [
+    ...nonDateTabs,
+    ...sortDateTabTitlesDescending([...dateTitles]).map((title) => (
+      dateTabs.find((sheet) => sheet.properties.title === title)
+    )),
+  ];
+  if (orderedTabs.every((sheet, index) => tabs[index]?.properties?.sheetId === sheet.properties?.sheetId)) {
+    return;
+  }
+
+  await runQuotaAwareWrite(() => sheets.spreadsheets.batchUpdate({
+    spreadsheetId: considerationsSpreadsheetId,
+    requestBody: {
+      requests: orderedTabs.map((sheet, index) => ({
+        updateSheetProperties: {
+          properties: { sheetId: sheet.properties.sheetId, index },
+          fields: 'index',
+        },
+      })),
+    },
+  }), 'spreadsheets.batchUpdate reorder date tabs');
+};
+
 const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
   if (!considerationsSpreadsheetId) {
     throw new Error(
@@ -130,10 +169,10 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
     .populate('tgReview.reviewedBy', 'name')
     .populate('hodReview.reviewedBy', 'name');
 
-  const sheetMetadata = await sheets.spreadsheets.get({
+  const sheetMetadata = await runGoogleSheetsRequest(() => sheets.spreadsheets.get({
     spreadsheetId: considerationsSpreadsheetId,
     fields: 'sheets.properties(sheetId,title)',
-  });
+  }), 'spreadsheets.get reconciliation');
   const existingTitles = (sheetMetadata.data.sheets || [])
     .map((sheet) => sheet.properties?.title)
     .filter(Boolean);
@@ -165,7 +204,7 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
     }
   }
 
-  const sortRows = compareRowsByDate([7, 8]);
+  const sortRows = compareRowsByDateDescending([7, 8]);
   for (const rows of sectionRows.values()) rows.sort(sortRows);
   const currentOverviewRows = [...sectionRows.values()].flat().sort(sortRows);
   const sectionTitles = new Set([
@@ -204,7 +243,7 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
     });
   }
 
-  for (const title of [...dateTitles].sort()) {
+  for (const title of sortDateTabTitlesDescending([...dateTitles])) {
     const groups = [...(dateGroups.get(title)?.values() || [])]
       .map((group) => ({ ...group, rows: group.rows.sort(sortRows) }));
     const groupedRows = buildGroupedDateSheetRows(groups, CONSIDERATION_SHEET_HEADERS);
@@ -220,6 +259,7 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
     });
   }
 
+  await reorderConsiderationDateTabs();
   return requests.length;
 });
 
@@ -277,8 +317,9 @@ export const processConsiderationSyncBatch = async (requestIds) => {
     spreadsheetId: considerationsSpreadsheetId,
     items,
     headers: CONSIDERATION_SHEET_HEADERS,
-    sortRows: compareRowsByDate([7, 8]),
+    sortRows: compareRowsByDateDescending([7, 8]),
   });
+  await reorderConsiderationDateTabs();
   console.info(`[Google Sheets] Synchronized ${items.length} consideration record(s) in a batch.`);
 };
 

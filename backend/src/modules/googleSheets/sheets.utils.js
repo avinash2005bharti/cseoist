@@ -75,6 +75,15 @@ export const compareRowsByDate = (dateIndexes) => (left, right) => {
   return String(left[0] || '').localeCompare(String(right[0] || ''));
 };
 
+export const compareRowsByDateDescending = (dateIndexes) => {
+  const compare = compareRowsByDate(dateIndexes);
+  return (left, right) => compare(right, left);
+};
+
+export const sortDateTabTitlesDescending = (titles) => (
+  [...titles].sort((left, right) => right.localeCompare(left))
+);
+
 export const isDateInRange = (date, startDate, endDate) => (
   startDate <= date && date <= endDate
 );

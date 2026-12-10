@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import GoogleSheetsSyncJob from '../../models/GoogleSheetsSyncJob.js';
 import SystemSetting from '../../models/SystemSetting.js';
+import { isRetryableGoogleSheetsError } from './quotaAwareSheets.js';
 
 const MAX_ATTEMPTS = 8;
 const BATCH_SIZE = 20;
@@ -167,8 +168,9 @@ const finishJobs = async (jobs) => {
 
 const failJobs = async (jobs, error) => {
   const message = String(error?.message || error).slice(0, 2000);
+  const retryable = isRetryableGoogleSheetsError(error);
   for (const job of jobs) {
-    const dead = job.attempts >= MAX_ATTEMPTS;
+    const dead = !retryable || job.attempts >= MAX_ATTEMPTS;
     const backoffMs = Math.min(6 * 60 * 60 * 1000, 30_000 * (2 ** Math.max(0, job.attempts - 1)));
     const retryDelay = Math.floor(backoffMs * (0.75 + Math.random() * 0.5));
     await GoogleSheetsSyncJob.updateOne(
@@ -184,9 +186,15 @@ const failJobs = async (jobs, error) => {
       }
     );
     if (dead) {
-      console.error(`[Google Sheets] Permanently failed ${job.jobKey} after ${job.attempts} attempts: ${message}`);
+      console.error(
+        `[Google Sheets] Permanently failed ${job.operation} for ${job.recordId || 'batch'} `
+        + `after ${job.attempts} attempt(s): ${message}`
+      );
     } else {
-      console.warn(`[Google Sheets] Retry ${job.attempts}/${MAX_ATTEMPTS} for ${job.jobKey} in ${retryDelay}ms: ${message}`);
+      console.warn(
+        `[Google Sheets] Retry ${job.attempts}/${MAX_ATTEMPTS} for ${job.operation} `
+        + `record ${job.recordId || 'batch'} in ${retryDelay}ms: ${message}`
+      );
     }
   }
 };

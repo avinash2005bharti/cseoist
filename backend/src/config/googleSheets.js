@@ -3,7 +3,6 @@ import { google } from 'googleapis';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import env from './env.js';
-import createSheetsProxy from '../modules/googleSheets/quotaAwareSheets.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,7 +29,7 @@ const sheetsClient = google.sheets({
   version: 'v4',
   auth,
 });
-export const sheets = createSheetsProxy(sheetsClient);
+export const sheets = sheetsClient;
 
 export const considerationsSpreadsheetId =
   env.GOOGLE_SHEETS_CONSIDERATIONS_SPREADSHEET_ID ||
