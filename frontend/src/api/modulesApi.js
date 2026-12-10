@@ -164,6 +164,10 @@ export const masterDataApi = {
     return apiClient.post('/users', data);
   },
 
+  provisionUser: async (data) => {
+    return apiClient.post('/users/hod-provision', data);
+  },
+
   updateUser: async (id, data) => {
     return apiClient.patch(`/users/${id}`, data);
   },

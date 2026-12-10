@@ -12,6 +12,7 @@ import { captureClassSnapshot } from '../../utils/classSnapshot.js';
 import env from '../../config/env.js';
 import { parsePagination, buildPaginationMeta } from '../../utils/pagination.js';
 import {
+  getTodayIST,
   isEndDateGteStartDate,
   calculateInclusiveDays,
   isExcessivelyBackdated,
@@ -23,6 +24,8 @@ import { syncLeaveToSheet } from './leaves.sheet.js';
 import { sendStatusNotificationEmail } from '../../utils/sendEmail.js';
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const EXPIRED_LEAVE_STATUSES = ['PENDING', 'RECOMMENDED_BY_TG', 'APPLIED'];
+const LEAVE_EXPIRY_REMARKS = 'Automatically rejected because the leave dates passed without a final decision.';
 
 const syncLeaveBestEffort = async (leaveId, action) => {
   try {
@@ -31,6 +34,43 @@ const syncLeaveBestEffort = async (leaveId, action) => {
   } catch (error) {
     console.error(`[Google Sheets Sync Error] ${action}:`, error.message);
   }
+};
+
+export const rejectOverdueLeaves = async (today = getTodayIST(), now = new Date()) => {
+  const filter = {
+    status: { $in: EXPIRED_LEAVE_STATUSES },
+    endDate: { $lt: today },
+    'finalReview.reviewedAt': { $exists: false },
+  };
+  const overdueLeave = await LeaveApplication.exists(filter);
+  if (!overdueLeave) return 0;
+
+  const result = await LeaveApplication.updateMany(
+    filter,
+    {
+      $set: {
+        status: 'REJECTED',
+        'finalReview.remarks': LEAVE_EXPIRY_REMARKS,
+        'finalReview.reviewedAt': now,
+      },
+      $push: {
+        history: {
+          status: 'REJECTED',
+          actor: null,
+          actorRole: 'SYSTEM',
+          remarks: LEAVE_EXPIRY_REMARKS,
+          at: now,
+          via: 'AUTO_EXPIRY',
+        },
+      },
+    }
+  );
+  const rejectedCount = result.modifiedCount || 0;
+  if (rejectedCount > 0) {
+    emitQueueChanged('HOD', 'LEAVE_AUTO_EXPIRY');
+    emitQueueChanged('TG', 'LEAVE_AUTO_EXPIRY');
+  }
+  return rejectedCount;
 };
 
 export const resolveApprovalChain = (applicantRole) => {
@@ -242,6 +282,7 @@ export const getMyLeaves = async (userId, query) => {
 };
 
 export const getTGLeaveQueue = async (user, query) => {
+  await rejectOverdueLeaves();
   if (!user.isTG || !user.teacherId) {
     throw ApiError.forbidden('Only Tutor Guardians can access this queue');
   }
@@ -296,6 +337,7 @@ export const getTGLeaveQueue = async (user, query) => {
 };
 
 export const getHODLeaveQueue = async (query = {}, user = null) => {
+  await rejectOverdueLeaves();
   const { page, limit, skip } = parsePagination(query);
   const conditions = [];
 
@@ -437,6 +479,7 @@ export const getHODLeaveQueue = async (query = {}, user = null) => {
 };
 
 export const getTGRecommendationsHistory = async (query = {}, user = null) => {
+  await rejectOverdueLeaves();
   const { page, limit, skip } = parsePagination(query);
   const conditions = [];
 
@@ -534,6 +577,7 @@ export const getTGRecommendationsHistory = async (query = {}, user = null) => {
 };
 
 export const getAdminLeaveQueue = async (query) => {
+  await rejectOverdueLeaves();
   const { page, limit, skip } = parsePagination(query);
   const filter = {
     applicantRole: 'HOD',
@@ -946,6 +990,7 @@ export default {
   getMyLeaves,
   getTGLeaveQueue,
   getHODLeaveQueue,
+  rejectOverdueLeaves,
   getTGRecommendationsHistory,
   getAdminLeaveQueue,
   getLeaveById,

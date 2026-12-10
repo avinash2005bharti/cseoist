@@ -8,6 +8,16 @@ const apiBaseUrl =
     ? `${import.meta.env.VITE_BACKEND_URL.replace(/\/+$/, '')}/api/v1`
     : '/api/v1');
 
+const backupServerUrl = import.meta.env.VITE_BACKUP_SERVER?.replace(/\/+$/, '');
+const backupApiBaseUrl = backupServerUrl
+  ? `${backupServerUrl}/api/v1`
+  : null;
+let activeApiBaseUrl = apiBaseUrl;
+let activeBackendUrl =
+  import.meta.env.VITE_SOCKET_URL ||
+  import.meta.env.VITE_BACKEND_URL ||
+  new URL(apiBaseUrl, window.location.origin).origin;
+
 export const apiClient = axios.create({
   baseURL: apiBaseUrl,
   headers: {
@@ -15,6 +25,24 @@ export const apiClient = axios.create({
   },
   withCredentials: true, // sends httpOnly refresh cookie
 });
+
+const shouldFailOver = (error) =>
+  !error.response ||
+  error.response.status === 402 ||
+  error.response.status === 429 ||
+  error.response.status >= 500;
+
+const isSafeToRetry = (method) =>
+  ['get', 'head', 'options'].includes((method || 'get').toLowerCase());
+
+const switchToBackup = () => {
+  activeApiBaseUrl = backupApiBaseUrl;
+  activeBackendUrl = backupServerUrl;
+  apiClient.defaults.baseURL = backupApiBaseUrl;
+};
+
+export const getActiveBackendUrl = () => activeBackendUrl;
+export const getBackupBackendUrl = () => backupServerUrl;
 
 // Request interceptor to attach JWT
 apiClient.interceptors.request.use(
@@ -48,6 +76,23 @@ apiClient.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
 
+    if (
+      backupApiBaseUrl &&
+      backupApiBaseUrl !== apiBaseUrl &&
+      originalRequest?.baseURL === apiBaseUrl &&
+      !originalRequest._failoverAttempted &&
+      shouldFailOver(error)
+    ) {
+      if (activeApiBaseUrl === apiBaseUrl) {
+        switchToBackup();
+      }
+      if (isSafeToRetry(originalRequest.method) && activeApiBaseUrl === backupApiBaseUrl) {
+        originalRequest._failoverAttempted = true;
+        originalRequest.baseURL = activeApiBaseUrl;
+        return apiClient(originalRequest);
+      }
+    }
+
     if (error.response?.status === 401 && !originalRequest._retry) {
       if (originalRequest.url.includes('/auth/login') || originalRequest.url.includes('/auth/refresh')) {
         return Promise.reject(error.response?.data?.error || error);
@@ -68,7 +113,7 @@ apiClient.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const refreshUrl = `${apiBaseUrl.replace(/\/+$/, '')}/auth/refresh`;
+        const refreshUrl = `${activeApiBaseUrl.replace(/\/+$/, '')}/auth/refresh`;
         const storedRefresh = localStorage.getItem('campusflow_refresh_token');
         const res = await axios.post(
           refreshUrl,

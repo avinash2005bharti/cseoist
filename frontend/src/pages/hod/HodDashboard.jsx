@@ -38,20 +38,9 @@ const SectionOverviewModal = lazyWithRetry(() => import('../../components/modals
 const ClassesCurriculumModal = lazyWithRetry(() => import('../../components/modals/ClassesCurriculumModal.jsx'));
 const AddFacultyModal = lazyWithRetry(() => import('../../components/modals/AddFacultyModal.jsx'));
 const AddStudentModal = lazyWithRetry(() => import('../../components/modals/AddStudentModal.jsx'));
-const PendingApprovalsModal = lazyWithRetry(() => import('../../components/modals/PendingApprovalsModal.jsx'));
 const SendNoticeModal = lazyWithRetry(() => import('../../components/modals/SendNoticeModal.jsx'));
 const MoveSemesterModal = lazyWithRetry(() => import('../../components/modals/MoveSemesterModal.jsx'));
 const TgRecommendationsModal = lazyWithRetry(() => import('../../components/modals/TgRecommendationsModal.jsx'));
-
-const HOD_REJECTED_KEY = 'campusflow_hod_rejected_ids';
-const getStoredRejectedIds = () => {
-  try {
-    const raw = localStorage.getItem(HOD_REJECTED_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-};
 
 const GoogleSheetsLogo = () => (
   <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -62,17 +51,6 @@ const GoogleSheetsLogo = () => (
     <line x1="12" y1="11" x2="12" y2="18" stroke="#0F9D58" strokeWidth="1" />
   </svg>
 );
-
-const isConsiderationDateCurrentOrFuture = (item) => {
-  const todayIST = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-  const endDate = String(item?.endDate || item?.startDate || '').slice(0, 10);
-  return Boolean(endDate && endDate >= todayIST);
-};
 
 export default function HodDashboard() {
   const { currentUser, addToast, openModal } = useERP();
@@ -92,7 +70,6 @@ export default function HodDashboard() {
   const [loading, setLoading] = useState(true);
 
   // Modal controls
-  const [showPendingModal, setShowPendingModal] = useState(false);
   const [showLedgerModal, setShowLedgerModal] = useState(false);
   const [showSectionModal, setShowSectionModal] = useState(false);
   const [sectionModalTarget, setSectionModalTarget] = useState(null);
@@ -174,29 +151,6 @@ export default function HodDashboard() {
         leaveApi.getHODQueue({ page: 1, limit: 20, status: 'ACTION_NEEDED' }),
       ]);
 
-      const rejectedIds = getStoredRejectedIds();
-      const isStillPending = (item) => {
-        if (!item || !item._id) return false;
-        if (rejectedIds.includes(item._id)) return false;
-        const status = (item.status || '').toUpperCase();
-        if (
-          status === 'REJECTED' ||
-          status === 'REJECTED_BY_HOD' ||
-          status === 'REJECTED_BY_TG' ||
-          status === 'APPROVED' ||
-          status === 'APPROVED_BY_HOD'
-        ) {
-          return false;
-        }
-        if (item.hodReview?.decision === 'REJECT' || item.hodReview?.decision === 'APPROVE') {
-          return false;
-        }
-        if (item.finalReview?.decision === 'REJECT' || item.finalReview?.decision === 'APPROVE') {
-          return false;
-        }
-        return true;
-      };
-
       if (sumRes.status === 'fulfilled') {
         const summaryData = sumRes.value?.data || {};
         setSummary(summaryData);
@@ -208,7 +162,7 @@ export default function HodDashboard() {
       }
       if (consRes.status === 'fulfilled') {
         const raw = consRes.value?.data || [];
-        setPendingConsiderations(raw.filter(isStillPending).filter(isConsiderationDateCurrentOrFuture));
+        setPendingConsiderations(raw);
         setQueueTotals((previous) => ({
           ...previous,
           considerations: consRes.value?.meta?.total ?? raw.length,
@@ -216,7 +170,7 @@ export default function HodDashboard() {
       }
       if (leavesRes.status === 'fulfilled') {
         const raw = leavesRes.value?.data || [];
-        setPendingLeaves(raw.filter(isStillPending));
+        setPendingLeaves(raw);
         setQueueTotals((previous) => ({
           ...previous,
           leaves: leavesRes.value?.meta?.total ?? raw.length,
@@ -661,8 +615,8 @@ export default function HodDashboard() {
           <div
             role="button"
             tabIndex={0}
-            onClick={() => setShowPendingModal(true)}
-            onKeyDown={(e) => e.key === 'Enter' && setShowPendingModal(true)}
+            onClick={() => navigate('/hod/considerations')}
+            onKeyDown={(e) => e.key === 'Enter' && navigate('/hod/considerations')}
             className="hod-action-card p-4 sm:p-5 flex flex-col justify-between min-h-[135px] sm:min-h-[145px] cursor-pointer group focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
           >
             <div className="flex justify-between items-start">
@@ -1240,19 +1194,6 @@ export default function HodDashboard() {
               setShowAddStudentModal(false);
               fetchDashboardData();
               addToast('Student Added', 'New student registered successfully.', 'success');
-            }}
-          />
-        )}
-
-        {/* Pending Approvals Queue Modal matching Image 1 */}
-        {showPendingModal && (
-          <PendingApprovalsModal
-            pendingRequests={[...pendingConsiderations, ...pendingLeaves]}
-            totalCount={totalPendingApprovals}
-            onClose={() => setShowPendingModal(false)}
-            onGoToRequestsCentral={(item) => {
-              setShowPendingModal(false);
-              navigate('/hod/considerations', { state: { targetRequestId: item?._id } });
             }}
           />
         )}

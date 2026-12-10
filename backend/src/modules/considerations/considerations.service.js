@@ -714,6 +714,7 @@ export const getHODQueue = async (query = {}, user = null) => {
         path: 'tg',
         populate: { path: 'user', select: 'name email phone' },
       })
+      .populate('tgReview.reviewedBy', 'name email role')
       .populate({
         path: 'studentAudits.student',
         populate: [

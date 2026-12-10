@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, UserPlus, Mail, Phone, Lock, Hash, Calendar, AlertCircle } from 'lucide-react';
-import { authApi, masterDataApi } from '../../api';
+import { masterDataApi } from '../../api';
 import { useERP } from '../../context/ERPContext.jsx';
 import { formatSectionLabel } from '../../utils/constants.js';
 
@@ -49,25 +49,31 @@ export default function AddStudentModal({ onClose, onSuccess }) {
       const cleanSection = section.replace(/Section\s*/i, '').trim() || 'B';
       const cleanYear = parseInt(year) || 3;
 
-      await authApi.registerStudent({
+      await masterDataApi.provisionUser({
+        role: 'STUDENT',
         name: name.trim(),
         email: email.trim().toLowerCase(),
+        password,
         rollNumber: enrollmentNo.trim().toUpperCase(),
-        enrollment_no: enrollmentNo.trim().toUpperCase(),
+        enrollmentNumber: enrollmentNo.trim().toUpperCase(),
         year: cleanYear,
         semester: Number(semester),
         section: cleanSection,
         batch: `${batchFrom}-${batchTo}`,
         enrollmentYear: Number(batchFrom),
         phone: phone.trim() || null,
-        password,
       });
 
       addToast('Student Registered', `${name} registered into ${section}.`, 'success');
       if (onSuccess) onSuccess();
       onClose();
     } catch (err) {
-      setError(err.response?.data?.error?.message || err.message || 'Failed to register student.');
+      setError(
+        err.response?.data?.error?.message ||
+          err.response?.data?.message ||
+          err.message ||
+          'Failed to register student.'
+      );
     } finally {
       setSubmitting(false);
     }

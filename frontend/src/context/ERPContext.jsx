@@ -3,6 +3,8 @@ import { io } from 'socket.io-client';
 import {
   authApi,
   getAuthToken,
+  getActiveBackendUrl,
+  getBackupBackendUrl,
   setAuthToken,
   clearAuthToken,
   notificationApi,
@@ -205,58 +207,64 @@ export function ERPProvider({ children }) {
       return;
     }
 
-    const socketUrl =
-      import.meta.env.VITE_BACKEND_URL ||
-      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-        ? 'http://localhost:5000'
-        : window.location.origin);
-
-    const socketInstance = io(socketUrl, {
+    const socketOptions = {
       auth: { token: getAuthToken() },
       transports: ['polling', 'websocket'],
       reconnectionAttempts: 5,
-    });
+    };
+    const primarySocketUrl = getActiveBackendUrl();
+    const backupSocketUrl = getBackupBackendUrl();
+    let hasFailedOver = false;
+    let socketInstance;
 
-    socketInstance.on('connect_error', (err) => {
-      // Gracefully handle auth or connection errors without uncaught browser WebSocket errors
-      console.warn('Realtime feed notice:', err.message);
-    });
+    const connectSocket = (url) => {
+      const instance = io(url, socketOptions);
 
-    socketInstance.on('connect', () => {
-      // Live connected
-    });
-
-    socketInstance.on('new_notification', (data) => {
-      addToast(data.title, data.message, data.type === 'ESCALATION' ? 'warning' : 'info');
-      refreshNotifications();
-
-      // Trigger system-level native notification
-      showSystemNotification(data.title || 'CampusFlow Notification', {
-        body: data.message || 'You have a new update.',
-        tag: `notif-${data.id || Date.now()}`,
-        data: { url: data.link || '/' },
+      instance.on('connect_error', (err) => {
+        if (!hasFailedOver && backupSocketUrl && url !== backupSocketUrl) {
+          hasFailedOver = true;
+          instance.disconnect();
+          socketInstance = connectSocket(backupSocketUrl);
+          setSocket(socketInstance);
+          return;
+        }
+        console.warn('Realtime feed notice:', err.message);
       });
-    });
 
-    socketInstance.on('attendance_reminder', (data) => {
-      addToast(data.title, data.message, 'warning');
-      refreshNotifications();
+      instance.on('new_notification', (data) => {
+        addToast(data.title, data.message, data.type === 'ESCALATION' ? 'warning' : 'info');
+        refreshNotifications();
 
-      // Trigger system-level native reminder notification
-      showSystemNotification(data.title || 'Attendance & Consideration Reminder', {
-        body: data.message || 'Please review pending student consideration requests and update attendance.',
-        tag: `attendance-${data.slot || 'reminder'}`,
-        data: { url: data.link || '/tg/attendance' },
+        showSystemNotification(data.title || 'CampusFlow Notification', {
+          body: data.message || 'You have a new update.',
+          tag: `notif-${data.id || Date.now()}`,
+          data: { url: data.link || '/' },
+        });
       });
-    });
 
-    socketInstance.on('request_updated', (data) => {
-      addToast('Status Updated', `${data.kind} status changed to ${data.status.replace(/_/g, ' ')}`, 'info');
-    });
+      instance.on('attendance_reminder', (data) => {
+        addToast(data.title, data.message, 'warning');
+        refreshNotifications();
 
-    socketInstance.on('queue_changed', () => {
-      window.dispatchEvent(new CustomEvent('campusflow_queue_changed'));
-    });
+        showSystemNotification(data.title || 'Attendance & Consideration Reminder', {
+          body: data.message || 'Please review pending student consideration requests and update attendance.',
+          tag: `attendance-${data.slot || 'reminder'}`,
+          data: { url: data.link || '/tg/attendance' },
+        });
+      });
+
+      instance.on('request_updated', (data) => {
+        addToast('Status Updated', `${data.kind} status changed to ${data.status.replace(/_/g, ' ')}`, 'info');
+      });
+
+      instance.on('queue_changed', () => {
+        window.dispatchEvent(new CustomEvent('campusflow_queue_changed'));
+      });
+
+      return instance;
+    };
+
+    socketInstance = connectSocket(primarySocketUrl);
 
     setSocket(socketInstance);
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, GraduationCap, Building2, Mail, Phone, Lock, Hash, AlertCircle } from 'lucide-react';
-import { authApi } from '../../api';
+import { masterDataApi } from '../../api';
 import { useERP } from '../../context/ERPContext.jsx';
 
 export default function AddFacultyModal({ onClose, onSuccess }) {
@@ -28,21 +28,27 @@ export default function AddFacultyModal({ onClose, onSuccess }) {
 
     setSubmitting(true);
     try {
-      await authApi.registerTeacher({
+      await masterDataApi.provisionUser({
+        role: 'TEACHER',
         name: name.trim(),
         email: email.trim().toLowerCase(),
+        password,
         employeeId: employeeId.trim() || `EMP_${Date.now().toString().slice(-4)}`,
         designation,
         specialization,
         phone: phone.trim() || null,
-        password,
       });
 
       addToast('Faculty Onboarded', `${name} has been added to the department records.`, 'success');
       if (onSuccess) onSuccess();
       onClose();
     } catch (err) {
-      setError(err.response?.data?.error?.message || err.message || 'Failed to add faculty.');
+      setError(
+        err.response?.data?.error?.message ||
+          err.response?.data?.message ||
+          err.message ||
+          'Failed to add faculty.'
+      );
     } finally {
       setSubmitting(false);
     }

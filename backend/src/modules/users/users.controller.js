@@ -12,6 +12,11 @@ export const createUser = asyncHandler(async (req, res) => {
   return sendCreated(res, result);
 });
 
+export const createUserByHod = asyncHandler(async (req, res) => {
+  const result = await usersService.createUserByHod(req.body, req.user);
+  return sendCreated(res, result);
+});
+
 export const getUserById = asyncHandler(async (req, res) => {
   const result = await usersService.getUserById(req.params.id);
   return sendSuccess(res, result);
@@ -61,6 +66,7 @@ export const removeTG = asyncHandler(async (req, res) => {
 export default {
   listUsers,
   createUser,
+  createUserByHod,
   getUserById,
   updateUser,
   deleteUser,

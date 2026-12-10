@@ -43,6 +43,7 @@ import {
   Calendar,
   Check,
   Hash,
+  Pencil,
 } from 'lucide-react';
 
 export default function AdminUsers() {
@@ -101,6 +102,12 @@ export default function AdminUsers() {
 
   // Reset Password Modal State
   const [resetModalData, setResetModalData] = useState(null);
+  const [editingAccount, setEditingAccount] = useState(null);
+  const [editAccountForm, setEditAccountForm] = useState(null);
+  const [editAccountError, setEditAccountError] = useState('');
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [deleteAccountTarget, setDeleteAccountTarget] = useState(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   // Action Confirmation Modals
   const [hodActionTarget, setHodActionTarget] = useState(null); // { user, type: 'appoint' | 'remove' }
@@ -277,6 +284,103 @@ export default function AdminUsers() {
         title: 'Reset Failed',
         message: err.message,
       });
+    }
+  };
+
+  const handleOpenEditAccount = (user) => {
+    const student = user.studentProfile || {};
+    const teacher = user.teacherProfile || {};
+    setEditingAccount(user);
+    setEditAccountError('');
+    setEditAccountForm({
+      name: user.name || '',
+      email: user.email || '',
+      phone: user.phone || '',
+      rollNumber: student.rollNumber || '',
+      enrollmentNumber: student.enrollmentNumber || student.rollNumber || '',
+      enrollmentYear: student.enrollmentYear || '',
+      semester: student.semester || student.section?.semester || 5,
+      sectionId: student.section?._id || student.section || '',
+      employeeId: teacher.employeeId || '',
+      designation: teacher.designation || '',
+      specialization: teacher.specialization || '',
+    });
+  };
+
+  const handleUpdateAccount = async (e) => {
+    e.preventDefault();
+    if (!editingAccount || !editAccountForm) return;
+    setEditAccountError('');
+    setSavingAccount(true);
+
+    const updates = {
+      name: editAccountForm.name.trim(),
+      email: editAccountForm.email.trim().toLowerCase(),
+      phone: editAccountForm.phone.trim() || null,
+    };
+
+    if (editingAccount.role === 'STUDENT') {
+      updates.rollNumber = editAccountForm.rollNumber.trim().toUpperCase();
+      updates.enrollmentNumber = editAccountForm.enrollmentNumber.trim().toUpperCase();
+      updates.enrollmentYear = Number(editAccountForm.enrollmentYear);
+      updates.semester = Number(editAccountForm.semester);
+      if (editAccountForm.sectionId) updates.sectionId = editAccountForm.sectionId;
+    } else if (editingAccount.role === 'TEACHER' || editingAccount.role === 'HOD') {
+      updates.employeeId = editAccountForm.employeeId.trim().toUpperCase();
+      updates.designation = editAccountForm.designation.trim();
+      updates.specialization = editAccountForm.specialization.trim();
+    }
+
+    try {
+      await masterDataApi.updateUser(editingAccount._id, updates);
+      addToast({
+        type: 'success',
+        title: 'Account Updated',
+        message: `Details for ${editAccountForm.name.trim()} were saved.`,
+      });
+      setEditingAccount(null);
+      setEditAccountForm(null);
+      fetchUsers();
+    } catch (err) {
+      setEditAccountError(
+        err.response?.data?.error?.message ||
+          err.response?.data?.message ||
+          err.message ||
+          'Failed to update account details.'
+      );
+    } finally {
+      setSavingAccount(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!deleteAccountTarget) return;
+    setDeletingAccount(true);
+    try {
+      await masterDataApi.deleteUser(deleteAccountTarget._id);
+      addToast({
+        type: 'success',
+        title: 'Account Deleted',
+        message: `${deleteAccountTarget.name}'s account was permanently deleted.`,
+      });
+      setDeleteAccountTarget(null);
+      if (users.length === 1 && page > 1) {
+        setPage((currentPage) => currentPage - 1);
+      } else {
+        fetchUsers();
+      }
+    } catch (err) {
+      addToast({
+        type: 'danger',
+        title: 'Delete Failed',
+        message:
+          err.response?.data?.error?.message ||
+          err.response?.data?.message ||
+          err.message ||
+          'Failed to delete account.',
+      });
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -1077,6 +1181,16 @@ export default function AdminUsers() {
                             </>
                           )}
 
+                          <Button
+                            variant="secondary"
+                            onClick={() => handleOpenEditAccount(u)}
+                            className="btn-sm text-[11px] font-bold py-1 px-2"
+                            title="Edit account details"
+                          >
+                            <Pencil size={12} />
+                            Edit
+                          </Button>
+
                           {/* Reset Password */}
                           <Button
                             variant="secondary"
@@ -1087,6 +1201,16 @@ export default function AdminUsers() {
                             <Key size={12} />
                             Reset Pwd
                           </Button>
+
+                          <Button
+                            variant="danger"
+                            onClick={() => setDeleteAccountTarget(u)}
+                            className="btn-sm text-[11px] font-bold py-1 px-2"
+                            title="Delete account permanently"
+                          >
+                            <Trash2 size={12} />
+                            Delete
+                          </Button>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -1096,6 +1220,211 @@ export default function AdminUsers() {
             </Table>
           )}
         </Card>
+      )}
+
+      {editingAccount && editAccountForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/50">
+              <div>
+                <h3 className="font-heading font-black text-slate-900 text-sm m-0">Edit Account Details</h3>
+                <p className="text-[11px] text-slate-500 mt-1 mb-0">
+                  {editingAccount.name} · {editingAccount.role}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAccount(null)}
+                disabled={savingAccount}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg disabled:opacity-50"
+                aria-label="Close edit account"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateAccount} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+              {editAccountError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                  {editAccountError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="text-xs font-bold text-slate-700">
+                  Full name
+                  <input
+                    required
+                    value={editAccountForm.name}
+                    onChange={(e) => setEditAccountForm((form) => ({ ...form, name: e.target.value }))}
+                    className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                  />
+                </label>
+                <label className="text-xs font-bold text-slate-700">
+                  Email
+                  <input
+                    required
+                    type="email"
+                    value={editAccountForm.email}
+                    onChange={(e) => setEditAccountForm((form) => ({ ...form, email: e.target.value }))}
+                    className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                  />
+                </label>
+                <label className="text-xs font-bold text-slate-700 sm:col-span-2">
+                  Phone
+                  <input
+                    type="tel"
+                    value={editAccountForm.phone}
+                    onChange={(e) => setEditAccountForm((form) => ({ ...form, phone: e.target.value }))}
+                    className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              {editingAccount.role === 'STUDENT' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100">
+                  <label className="text-xs font-bold text-slate-700">
+                    Roll number
+                    <input
+                      required
+                      value={editAccountForm.rollNumber}
+                      onChange={(e) => setEditAccountForm((form) => ({ ...form, rollNumber: e.target.value }))}
+                      className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700">
+                    Enrollment number
+                    <input
+                      required
+                      value={editAccountForm.enrollmentNumber}
+                      onChange={(e) => setEditAccountForm((form) => ({ ...form, enrollmentNumber: e.target.value }))}
+                      className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700">
+                    Semester
+                    <select
+                      required
+                      value={editAccountForm.semester}
+                      onChange={(e) => setEditAccountForm((form) => ({ ...form, semester: Number(e.target.value) }))}
+                      className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 7, 8].map((semester) => (
+                        <option key={semester} value={semester}>Semester {semester}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-xs font-bold text-slate-700">
+                    Enrollment year
+                    <input
+                      required
+                      type="number"
+                      min="2000"
+                      max="2100"
+                      value={editAccountForm.enrollmentYear}
+                      onChange={(e) => setEditAccountForm((form) => ({ ...form, enrollmentYear: e.target.value }))}
+                      className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700 sm:col-span-2">
+                    Section
+                    <select
+                      value={editAccountForm.sectionId}
+                      onChange={(e) => setEditAccountForm((form) => ({ ...form, sectionId: e.target.value }))}
+                      className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                    >
+                      <option value="">Keep current section</option>
+                      {sections.map((section) => (
+                        <option key={section._id} value={section._id}>
+                          Semester {section.semester} · {formatSectionLabel(section)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {(editingAccount.role === 'TEACHER' || editingAccount.role === 'HOD') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100">
+                  <label className="text-xs font-bold text-slate-700">
+                    Employee ID
+                    <input
+                      required
+                      value={editAccountForm.employeeId}
+                      onChange={(e) => setEditAccountForm((form) => ({ ...form, employeeId: e.target.value }))}
+                      className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700">
+                    Designation
+                    <input
+                      value={editAccountForm.designation}
+                      onChange={(e) => setEditAccountForm((form) => ({ ...form, designation: e.target.value }))}
+                      className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </label>
+                  <label className="text-xs font-bold text-slate-700 sm:col-span-2">
+                    Specialization
+                    <input
+                      value={editAccountForm.specialization}
+                      onChange={(e) => setEditAccountForm((form) => ({ ...form, specialization: e.target.value }))}
+                      className="mt-1 w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={savingAccount}
+                  onClick={() => setEditingAccount(null)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" disabled={savingAccount}>
+                  {savingAccount ? 'Saving...' : 'Save Details'}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {deleteAccountTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4 animate-in fade-in">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <Trash2 size={19} />
+              </div>
+              <div>
+                <h3 className="font-heading font-black text-sm text-slate-900 m-0">Delete Account</h3>
+                <p className="text-xs text-slate-500 mt-1 mb-0">{deleteAccountTarget.name}</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-600">
+              This permanently deletes the account and its profile. Related student or faculty records may also be removed. This action cannot be undone.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button
+                variant="secondary"
+                disabled={deletingAccount}
+                onClick={() => setDeleteAccountTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                disabled={deletingAccount}
+                onClick={handleDeleteAccount}
+              >
+                {deletingAccount ? 'Deleting...' : 'Delete Permanently'}
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* MODAL 1: CREATE USER ACCOUNT MODAL */}

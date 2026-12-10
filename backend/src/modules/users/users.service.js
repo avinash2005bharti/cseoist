@@ -116,6 +116,20 @@ export const createUser = async (data) => {
   const rawRole = (data.role || 'STUDENT').toUpperCase();
   const isTGAppointment = rawRole === 'TG' || Boolean(data.isTG);
   const targetRole = rawRole === 'TG' ? 'TEACHER' : rawRole;
+  const studentRoll = targetRole === 'STUDENT'
+    ? (data.rollNumber || data.enrollmentNo || data.enrollmentNumber || `0176CS${Date.now().toString().slice(-6)}`).trim().toUpperCase()
+    : null;
+  const employeeId = targetRole === 'TEACHER' || targetRole === 'HOD'
+    ? (data.employeeId || `EMP_${Date.now().toString().slice(-5)}`).trim().toUpperCase()
+    : null;
+
+  if (studentRoll && await Student.exists({ rollNumber: studentRoll })) {
+    throw ApiError.conflict(`Student with Roll Number '${studentRoll}' already exists`);
+  }
+  if (employeeId && await Teacher.exists({ employeeId })) {
+    throw ApiError.conflict(`Teacher with Employee ID '${employeeId}' already exists`);
+  }
+
   const password = data.password || 'Password@123';
   const passwordHash = await User.hashPassword(password);
 
@@ -179,16 +193,16 @@ export const createUser = async (data) => {
       });
     }
 
-    const roll = (data.rollNumber || data.enrollmentNo || data.enrollmentNumber || `0176CS${Date.now().toString().slice(-6)}`).trim().toUpperCase();
-    const enrollNo = (data.enrollmentNumber || data.enrollmentNo || roll).trim().toUpperCase();
+    const enrollNo = (data.enrollmentNumber || data.enrollmentNo || studentRoll).trim().toUpperCase();
 
     profile = await Student.create({
       user: user._id,
       department: dept._id,
       section: sec._id,
-      rollNumber: roll,
+      rollNumber: studentRoll,
       enrollmentNumber: enrollNo,
       enrollmentYear: parseInt(data.enrollmentYear, 10) || 2022,
+      batch: data.batch || '',
       semester: semNumber,
       guardianName: data.guardianName ? data.guardianName.trim() : null,
       guardianPhone: data.guardianPhone ? data.guardianPhone.trim() : null,
@@ -207,11 +221,10 @@ export const createUser = async (data) => {
       }
     } catch {}
   } else if (targetRole === 'TEACHER' || targetRole === 'HOD') {
-    const empId = (data.employeeId || `EMP_${Date.now().toString().slice(-5)}`).trim().toUpperCase();
     profile = await Teacher.create({
       user: user._id,
       department: dept._id,
-      employeeId: empId,
+      employeeId,
       designation: data.designation || (targetRole === 'HOD' ? 'Head of Department' : isTGAppointment ? 'Assistant Professor (TG)' : 'Assistant Professor'),
       specialization: data.specialization || 'Computer Science & Engineering',
     });
@@ -290,6 +303,24 @@ export const createUser = async (data) => {
   const userSafe = user.toObject();
   delete userSafe.passwordHash;
   return { user: userSafe, profile };
+};
+
+export const createUserByHod = async (data, hod) => {
+  if (!hod?.departmentId) {
+    throw ApiError.forbidden('Your HOD account is not assigned to a department');
+  }
+
+  const role = String(data.role || '').toUpperCase();
+  if (!['STUDENT', 'TEACHER'].includes(role)) {
+    throw ApiError.forbidden('HOD accounts may only provision student or faculty accounts');
+  }
+
+  return createUser({
+    ...data,
+    role,
+    departmentId: hod.departmentId,
+    isTG: false,
+  });
 };
 
 export const getUserById = async (id) => {
@@ -950,6 +981,7 @@ export const updateStatus = async (id, isActive) => {
 export default {
   listUsers,
   createUser,
+  createUserByHod,
   getUserById,
   updateUser,
   deleteUser,

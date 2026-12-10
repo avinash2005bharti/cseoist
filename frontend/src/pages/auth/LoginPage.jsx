@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useERP } from '../../context/ERPContext.jsx';
+import { apiClient, getActiveBackendUrl } from '../../api/client.js';
 import {
   Lock,
   Mail,
@@ -142,14 +143,14 @@ export default function LoginPage() {
     }
   };
 
-  const handleGoogleSignIn = () => {
+  const handleGoogleSignIn = async () => {
     setError('');
-    const backendUrl =
-      import.meta.env.VITE_BACKEND_URL ||
-      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-        ? 'http://localhost:5000'
-        : '');
-    window.location.href = `${backendUrl}/auth/google`;
+    try {
+      await apiClient.get('/health');
+      window.location.href = `${getActiveBackendUrl()}/auth/google`;
+    } catch (err) {
+      setError(err.message || 'Unable to connect to the authentication service.');
+    }
   };
 
   return (

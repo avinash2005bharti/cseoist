@@ -11,6 +11,7 @@ router.use(auth);
 // ADMIN and HOD have full user management access
 router.get('/', authorize('ADMIN', 'HOD'), usersController.listUsers);
 router.post('/', authorize('ADMIN'), usersController.createUser);
+router.post('/hod-provision', authorize('HOD'), usersController.createUserByHod);
 router.get('/:id', authorize('ADMIN', 'HOD', 'TG'), usersController.getUserById);
 router.patch('/:id', authorize('ADMIN', 'HOD'), usersController.updateUser);
 // TG can reset passwords for their mentees, ADMIN/HOD for any user

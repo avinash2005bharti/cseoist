@@ -1,4 +1,11 @@
-export { apiClient, getAuthToken, setAuthToken, clearAuthToken } from './client.js';
+export {
+  apiClient,
+  getAuthToken,
+  setAuthToken,
+  clearAuthToken,
+  getActiveBackendUrl,
+  getBackupBackendUrl,
+} from './client.js';
 export { authApi } from './authApi.js';
 export { considerationApi } from './considerationApi.js';
 export { leaveApi } from './leaveApi.js';

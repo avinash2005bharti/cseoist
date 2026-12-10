@@ -211,7 +211,9 @@ copy .env.example .env
 npm run dev
 ```
 
-Configure `VITE_API_URL`, `VITE_BACKEND_URL`, and `VITE_SOCKET_URL` for the backend address.
+Configure `VITE_API_URL`, `VITE_BACKEND_URL`, and `VITE_SOCKET_URL` for the primary backend, and `VITE_BACKUP_SERVER` for the backup backend's origin (for example, `https://backup-api.example.com`, without `/api/v1`). On the frontend hosting provider, set `VITE_BACKUP_SERVER` to the backup Render service URL and rebuild/redeploy. Safe API reads switch to the backup after a network error, HTTP 402/429, or 5xx response; failed writes are not replayed, but later requests use the backup.
+
+Both backend deployments should share the same database and authentication secrets. Configure the production frontend origin in `CLIENT_URL` or `ALLOWED_ORIGINS` on both services so browser requests to either backend pass CORS checks.
 
 ### Database seed
 

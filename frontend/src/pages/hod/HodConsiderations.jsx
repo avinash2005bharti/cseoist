@@ -54,20 +54,20 @@ const ExcelLogo = () => (
 );
 
 function formatDateSlash(dateStr) {
-  if (!dateStr) return '10/12/2026';
+  if (!dateStr) return '-';
   try {
     if (typeof dateStr === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
       const [year, month, day] = dateStr.slice(0, 10).split('-').map(Number);
       return `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
     }
     const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return String(dateStr);
+    if (isNaN(d.getTime())) return '-';
     const day = String(d.getDate()).padStart(2, '0');
     const month = String(d.getMonth() + 1).padStart(2, '0');
     const year = d.getFullYear();
     return `${day}/${month}/${year}`;
   } catch {
-    return '10/12/2026';
+    return '-';
   }
 }
 
@@ -834,7 +834,7 @@ export default function HodConsiderations() {
                       <div className="text-xs text-slate-500 font-medium mt-1 flex items-center gap-1.5 flex-wrap">
                         <span>{categoryName}</span>
                         <span>•</span>
-                        <span>{fromDateStr}</span>
+                        <span>{fromDateStr} – {toDateStr}</span>
                         {secName && (
                           <>
                             <span>•</span>
@@ -874,7 +874,7 @@ export default function HodConsiderations() {
                       {categoryName}
                     </div>
                     <div className="hod-info-subtext">
-                      {fromDateStr}
+                      {fromDateStr} – {toDateStr}
                     </div>
                   </div>
 
@@ -1099,6 +1099,25 @@ export default function HodConsiderations() {
                 </div>
               )}
 
+              <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    From date
+                  </div>
+                  <div className="text-xs font-semibold text-slate-900 mt-1">
+                    {formatDateSlash(reviewingItem.startDate)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    To date
+                  </div>
+                  <div className="text-xs font-semibold text-slate-900 mt-1">
+                    {formatDateSlash(reviewingItem.endDate || reviewingItem.startDate)}
+                  </div>
+                </div>
+              </div>
+
               {/* TG Recommendation / Verification Status */}
               {(() => {
                 const s = (reviewingItem.status || '').toUpperCase();
@@ -1125,6 +1144,8 @@ export default function HodConsiderations() {
 
                 const rawTgName =
                   reviewingItem.tgReview?.reviewedBy?.name ||
+                  reviewingItem.tg?.user?.name ||
+                  reviewingItem.tg?.name ||
                   reviewingItem.assignedTg?.name ||
                   reviewingItem.assignedTg?.user?.name ||
                   reviewingItem.student?.assignedTg?.name ||
@@ -1133,7 +1154,7 @@ export default function HodConsiderations() {
                     ? reviewingItem.tgReview.reviewedBy
                     : null);
 
-                const tgReviewer = rawTgName || 'Prof. Kavita Sen (TG)';
+                const tgReviewer = rawTgName || 'Assigned Tutor Guardian';
 
                 if (isRecommended) {
                   return (
