@@ -45,7 +45,7 @@ const recordFailure = async (key) => {
       $set: { expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000) },
       $setOnInsert: { key },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
   if (record.failures >= MAX_FAILURES) {
     await TeacherPasscodeAttempt.updateOne(

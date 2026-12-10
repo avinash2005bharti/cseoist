@@ -114,7 +114,7 @@ export const savePushSubscription = async (userId, subscription, userAgent = '')
       },
       userAgent,
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
   return { success: true, subscriptionId: updated._id };

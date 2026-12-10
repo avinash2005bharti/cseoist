@@ -29,7 +29,7 @@ export const setAcademicYearSetting = async (user, academicYear) => {
       description: 'Current academic year synchronized across all Tutor Guardian cohorts',
       updatedBy: user._id,
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
   await MentorGroup.updateMany({}, { $set: { academicYear: normalizedYear } });
@@ -79,7 +79,7 @@ export const setConsiderationWindowSetting = async (user, enabled) => {
       updatedBy: user._id,
       updatedAt: now,
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   ).populate('updatedBy', 'name email role');
 
   await AuditLog.create({

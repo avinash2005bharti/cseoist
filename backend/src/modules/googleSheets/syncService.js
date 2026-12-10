@@ -95,7 +95,7 @@ const claimBatch = async () => {
       },
       $inc: { attempts: 1 },
     };
-    const options = { new: true, sort: { nextAttemptAt: 1, createdAt: 1 } };
+    const options = { returnDocument: 'after', sort: { nextAttemptAt: 1, createdAt: 1 } };
     const job = await GoogleSheetsSyncJob.findOneAndUpdate(
       { $and: [available, { operation: { $nin: ['RECONCILE_CONSIDERATIONS', 'RECONCILE_LEAVES'] } }] },
       claimOptions,
@@ -205,7 +205,7 @@ const acquireWorkerLock = async () => {
   const locked = await SystemSetting.findOneAndUpdate(
     filter,
     { $set: { value: { owner: WORKER_ID, expiresAt } } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (locked) return true;
 

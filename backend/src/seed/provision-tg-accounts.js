@@ -52,7 +52,7 @@ export const provisionTutorGuardianAccounts = async () => {
           },
           $setOnInsert: { department: department._id, semester },
         },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
+        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
       );
 
       const existingUser = await User.findOne({ email }).select('role');
@@ -73,7 +73,7 @@ export const provisionTutorGuardianAccounts = async () => {
           },
           $setOnInsert: { email },
         },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
+        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
       );
 
       const teacher = await Teacher.findOneAndUpdate(
@@ -86,7 +86,7 @@ export const provisionTutorGuardianAccounts = async () => {
           },
           $setOnInsert: { user: user._id },
         },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
+        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
       );
 
       const group = await MentorGroup.findOneAndUpdate(
@@ -100,7 +100,7 @@ export const provisionTutorGuardianAccounts = async () => {
           },
           $setOnInsert: { section: section._id, students: [] },
         },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
+        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
       );
 
       await Teacher.findByIdAndUpdate(teacher._id, { $set: { isTG: true } });

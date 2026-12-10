@@ -437,7 +437,7 @@ router.post(
           },
           $setOnInsert: { section: destinationSection._id, students: [] },
         },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
+        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
       );
 
       const studentIds = students.map((student) => student._id);

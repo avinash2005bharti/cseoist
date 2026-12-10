@@ -29,7 +29,7 @@ export const acquireDistributedLock = async (lockKey, leaseMs = 300000) => {
           value: { lockedAt: now, expiresAt, owner: process.pid },
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (updated) {
