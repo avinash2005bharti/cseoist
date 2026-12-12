@@ -212,6 +212,7 @@ export const getApprovedConsiderations = async (query = {}) => {
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
+      .allowDiskUse(true)
       .lean(),
     ConsiderationRequest.countDocuments(filter),
     Section.find(

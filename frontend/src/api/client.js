@@ -13,10 +13,11 @@ const backupApiBaseUrl = backupServerUrl
   ? `${backupServerUrl}/api/v1`
   : null;
 let activeApiBaseUrl = apiBaseUrl;
-let activeBackendUrl =
+const primaryBackendUrl =
   import.meta.env.VITE_SOCKET_URL ||
   import.meta.env.VITE_BACKEND_URL ||
   new URL(apiBaseUrl, window.location.origin).origin;
+let activeBackendUrl = primaryBackendUrl;
 
 export const apiClient = axios.create({
   baseURL: apiBaseUrl,
@@ -41,6 +42,11 @@ const switchToBackup = () => {
   apiClient.defaults.baseURL = backupApiBaseUrl;
 };
 
+const switchToPrimary = () => {
+  activeApiBaseUrl = apiBaseUrl;
+  activeBackendUrl = primaryBackendUrl;
+  apiClient.defaults.baseURL = apiBaseUrl;
+};
 export const getActiveBackendUrl = () => activeBackendUrl;
 export const getBackupBackendUrl = () => backupServerUrl;
 
@@ -83,14 +89,24 @@ apiClient.interceptors.response.use(
       !originalRequest._failoverAttempted &&
       shouldFailOver(error)
     ) {
-      if (activeApiBaseUrl === apiBaseUrl) {
-        switchToBackup();
+      if (isSafeToRetry(originalRequest.method)) {
+        try {
+          originalRequest._failoverAttempted = true;
+          originalRequest.baseURL = backupApiBaseUrl;
+          switchToBackup();
+          return await apiClient(originalRequest);
+        } catch (backupError) {
+          if (!backupError?.response && backupError?.code === 'NETWORK_ERROR') {
+            switchToPrimary();
+            return Promise.reject(error.response?.data?.error || backupError);
+          }
+          return Promise.reject(backupError);
+        }
       }
-      if (isSafeToRetry(originalRequest.method) && activeApiBaseUrl === backupApiBaseUrl) {
-        originalRequest._failoverAttempted = true;
-        originalRequest.baseURL = activeApiBaseUrl;
-        return apiClient(originalRequest);
-      }
+    }
+
+    if (originalRequest?.baseURL === backupApiBaseUrl && !error.response) {
+      switchToPrimary();
     }
 
     if (error.response?.status === 401 && !originalRequest._retry) {

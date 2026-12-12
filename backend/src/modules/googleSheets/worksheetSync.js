@@ -2,6 +2,7 @@ import {
   runGoogleSheetsRequest,
   runQuotaAwareWrite,
 } from './quotaAwareSheets.js';
+import { buildGroupedDateSheetRows } from './sheets.utils.js';
 
 const locks = new Map();
 const worksheetCache = new Map();
@@ -79,7 +80,7 @@ const dateColumnFormatRequests = (sheetId, headers) => headers.flatMap((header, 
           },
           cell: {
             userEnteredFormat: {
-              numberFormat: { type: 'DATE', pattern: 'dd/mm/yyyy' },
+              numberFormat: { type: 'DATE', pattern: 'dd-mm-yyyy' },
             },
           },
           fields: 'userEnteredFormat.numberFormat',
@@ -87,6 +88,60 @@ const dateColumnFormatRequests = (sheetId, headers) => headers.flatMap((header, 
       }]
     : []
 ));
+
+const MIN_COLUMN_PIXEL_WIDTH = 95;
+const MAX_COLUMN_PIXEL_WIDTH = 380;
+
+const computeColumnPixelWidths = (headers, rows = [], titleRows = []) => {
+  const titleRowSet = new Set(titleRows);
+  return headers.map((header, colIndex) => {
+    const isDateCol = /date/i.test(String(header || ''));
+    const headerLen = String(header ?? '').length;
+    let maxPx = Math.ceil(headerLen * 9.5 + 32);
+
+    rows.forEach((row, rowIndex) => {
+      if (titleRowSet.has(rowIndex) || rowValuesEqual(row, headers)) return;
+      const cell = row?.[colIndex];
+      if (cell === undefined || cell === null || cell === '') return;
+      let textLen = 0;
+      if (isDateCol && typeof cell === 'number' && Number.isFinite(cell)) {
+        textLen = 10; // DD-MM-YYYY
+      } else {
+        const lines = String(cell).split(/\r?\n/);
+        textLen = Math.max(...lines.map((line) => line.length));
+      }
+      const cellPx = Math.ceil(textLen * 8.6 + 28);
+      if (cellPx > maxPx) maxPx = cellPx;
+    });
+
+    return Math.min(MAX_COLUMN_PIXEL_WIDTH, Math.max(MIN_COLUMN_PIXEL_WIDTH, maxPx));
+  });
+};
+
+const columnWidthRequests = ({ sheetId, headers, rows = [], titleRows = [] }) => (
+  computeColumnPixelWidths(headers, rows, titleRows).map((pixelSize, colIndex) => ({
+    updateDimensionProperties: {
+      range: {
+        sheetId,
+        dimension: 'COLUMNS',
+        startIndex: colIndex,
+        endIndex: colIndex + 1,
+      },
+      properties: { pixelSize },
+      fields: 'pixelSize',
+    },
+  }))
+);
+
+const isGroupTitleRow = (row, headers) => {
+  const firstCell = String(row?.[0] || '').trim();
+  if (!firstCell || rowValuesEqual(row, headers)) return false;
+  return (
+    firstCell.startsWith('SEMESTER ')
+    || firstCell === 'STAFF'
+    || (row.length === 1 && firstCell !== headers[0])
+  );
+};
 
 const ensureWorksheet = async (client, spreadsheetId, title, index) => {
   const cacheKey = `${spreadsheetId}:${title}`;
@@ -147,6 +202,7 @@ const formatWorksheet = async ({
   spreadsheetId,
   sheetId,
   headers,
+  rows = [],
   rowCount,
   titleRows = [],
   headerRows = [],
@@ -168,31 +224,7 @@ const formatWorksheet = async ({
       },
     });
   }
-  requests.push({
-    repeatCell: {
-      range: {
-        sheetId,
-        startColumnIndex: 0,
-        endColumnIndex: headers.length,
-      },
-      cell: {
-        userEnteredFormat: { wrapStrategy: 'CLIP' },
-      },
-      fields: 'userEnteredFormat.wrapStrategy',
-    },
-  });
   requests.push(...dateColumnFormatRequests(sheetId, headers));
-
-  requests.push({
-    autoResizeDimensions: {
-      dimensions: {
-        sheetId,
-        dimension: 'COLUMNS',
-        startIndex: 0,
-        endIndex: headers.length,
-      },
-    },
-  });
   requests.push({
     repeatCell: {
       range: {
@@ -253,6 +285,13 @@ const formatWorksheet = async ({
     ));
   }
 
+  requests.push(...columnWidthRequests({
+    sheetId,
+    headers,
+    rows: rows.length > 0 ? rows : [headers],
+    titleRows,
+  }));
+
   requests.push({
     autoResizeDimensions: {
       dimensions: {
@@ -288,6 +327,89 @@ const readWorksheetRows = async (client, spreadsheetId, title, headers) => {
   return response.data.values || [];
 };
 
+const writeReplacedRows = async ({
+  client,
+  spreadsheetId,
+  sheetId,
+  title,
+  headers,
+  existingRows,
+  rows,
+  titleRows = [],
+  headerRows = [],
+  freezeHeader = false,
+  mergeTitleRows = false,
+  resetStyles = existingRows.length === 0,
+  forceFormat = false,
+}) => {
+  const quotedTitle = quoteTitle(title);
+  const changedRanges = [];
+  const sharedLength = Math.min(existingRows.length, rows.length);
+  let rangeStart = null;
+  let rangeValues = [];
+
+  for (let index = 0; index < sharedLength; index += 1) {
+    if (rowValuesEqual(existingRows[index], rows[index])) {
+      if (rangeStart !== null) {
+        changedRanges.push({
+          range: `${quotedTitle}!A${rangeStart + 1}:${
+            columnName(headers.length)
+          }${rangeStart + rangeValues.length}`,
+          values: rangeValues,
+        });
+        rangeStart = null;
+        rangeValues = [];
+      }
+    } else {
+      if (rangeStart === null) rangeStart = index;
+      rangeValues.push(rows[index]);
+    }
+  }
+  if (rangeStart !== null) {
+    changedRanges.push({
+      range: `${quotedTitle}!A${rangeStart + 1}:${columnName(headers.length)}${rangeStart + rangeValues.length}`,
+      values: rangeValues,
+    });
+  }
+
+  if (changedRanges.length > 0) {
+    await writeRequest(() => client.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: { valueInputOption: 'RAW', data: changedRanges },
+    }), 'spreadsheets.values.batchUpdate');
+  }
+  if (rows.length > existingRows.length) {
+    await writeRequest(() => client.spreadsheets.values.append({
+      spreadsheetId,
+      range: `${quotedTitle}!A:${columnName(headers.length)}`,
+      valueInputOption: 'RAW',
+      insertDataOption: 'INSERT_ROWS',
+      requestBody: { values: rows.slice(existingRows.length) },
+    }), 'spreadsheets.values.append', { retryAmbiguous: false });
+  } else if (existingRows.length > rows.length) {
+    const clearRanges = [`${quotedTitle}!A${rows.length + 1}:${columnName(headers.length)}${existingRows.length}`];
+    await writeRequest(() => client.spreadsheets.values.batchClear({
+      spreadsheetId,
+      requestBody: { ranges: clearRanges },
+    }), 'spreadsheets.values.batchClear');
+  }
+  if (forceFormat || changedRanges.length > 0 || existingRows.length !== rows.length) {
+    await formatWorksheet({
+      client,
+      spreadsheetId,
+      sheetId,
+      headers,
+      rows,
+      rowCount: Math.max(rows.length, 1),
+      titleRows,
+      headerRows,
+      resetStyles,
+      freezeHeader,
+      mergeTitleRows,
+    });
+  }
+};
+
 export const replaceWorksheetContents = async ({
   client,
   spreadsheetId,
@@ -299,6 +421,7 @@ export const replaceWorksheetContents = async ({
   index,
   freezeHeader = false,
   mergeTitleRows = false,
+  forceFormat = false,
 }) => {
   if (!spreadsheetId) {
     throw new Error('Google Sheets spreadsheet ID is not configured.');
@@ -313,72 +436,21 @@ export const replaceWorksheetContents = async ({
       throw new Error(`Google Sheets did not return an ID for worksheet "${title}".`);
     }
 
-    const quotedTitle = quoteTitle(title);
     const existingRows = await readWorksheetRows(client, spreadsheetId, title, headers);
-    const changedRanges = [];
-    const sharedLength = Math.min(existingRows.length, rows.length);
-    let rangeStart = null;
-    let rangeValues = [];
-
-    for (let index = 0; index < sharedLength; index += 1) {
-      if (rowValuesEqual(existingRows[index], rows[index])) {
-        if (rangeStart !== null) {
-          changedRanges.push({
-            range: `${quotedTitle}!A${rangeStart + 1}:${
-              columnName(headers.length)
-            }${rangeStart + rangeValues.length}`,
-            values: rangeValues,
-          });
-          rangeStart = null;
-          rangeValues = [];
-        }
-      } else {
-        if (rangeStart === null) rangeStart = index;
-        rangeValues.push(rows[index]);
-      }
-    }
-    if (rangeStart !== null) {
-      changedRanges.push({
-        range: `${quotedTitle}!A${rangeStart + 1}:${columnName(headers.length)}${rangeStart + rangeValues.length}`,
-        values: rangeValues,
-      });
-    }
-
-    if (changedRanges.length > 0) {
-      await writeRequest(() => client.spreadsheets.values.batchUpdate({
-        spreadsheetId,
-        requestBody: { valueInputOption: 'RAW', data: changedRanges },
-      }), 'spreadsheets.values.batchUpdate');
-    }
-    if (rows.length > existingRows.length) {
-      await writeRequest(() => client.spreadsheets.values.append({
-        spreadsheetId,
-        range: `${quotedTitle}!A:${columnName(headers.length)}`,
-        valueInputOption: 'RAW',
-        insertDataOption: 'INSERT_ROWS',
-        requestBody: { values: rows.slice(existingRows.length) },
-      }), 'spreadsheets.values.append', { retryAmbiguous: false });
-    } else if (existingRows.length > rows.length) {
-      const clearRanges = [`${quotedTitle}!A${rows.length + 1}:${columnName(headers.length)}${existingRows.length}`];
-      await writeRequest(() => client.spreadsheets.values.batchClear({
-        spreadsheetId,
-        requestBody: { ranges: clearRanges },
-      }), 'spreadsheets.values.batchClear');
-    }
-    if (changedRanges.length > 0 || existingRows.length !== rows.length) {
-      await formatWorksheet({
-        client,
-        spreadsheetId,
-        sheetId,
-        headers,
-        rowCount: Math.max(rows.length, 1),
-        titleRows,
-        headerRows,
-        resetStyles: existingRows.length === 0,
-        freezeHeader,
-        mergeTitleRows,
-      });
-    }
+    await writeReplacedRows({
+      client,
+      spreadsheetId,
+      sheetId,
+      title,
+      headers,
+      existingRows,
+      rows,
+      titleRows,
+      headerRows,
+      freezeHeader,
+      mergeTitleRows,
+      forceFormat,
+    });
   });
 
   locks.set(lockKey, operation);
@@ -433,6 +505,7 @@ export const ensureWorksheetWithHeaders = async ({
       spreadsheetId,
       sheetId,
       headers,
+      rows: existingRows,
       rowCount: 1,
       headerRows: [0],
     });
@@ -472,6 +545,8 @@ export const syncRowsToWorksheets = async ({
   items,
   headers,
   sortRows,
+  sortGroupRows,
+  forceFormat = false,
 }) => {
   if (!spreadsheetId) throw new Error('Google Sheets spreadsheet ID is not configured.');
 
@@ -507,14 +582,73 @@ export const syncRowsToWorksheets = async ({
             index: worksheet.index,
             existingSheet: sheet,
           })).existingRows;
-      if (!worksheet.groupTitle) validateHeader(existingRows, headers);
+
+      if (worksheet.groupTitle) {
+        const groupsMap = new Map();
+        let currentGroupTitle = worksheet.groupTitle;
+        for (const row of existingRows) {
+          if (!row || row.length === 0 || row.every((cell) => cell === '' || cell === null || cell === undefined)) {
+            continue;
+          }
+          if (isGroupTitleRow(row, headers)) {
+            currentGroupTitle = String(row[0]).trim();
+            if (!groupsMap.has(currentGroupTitle)) groupsMap.set(currentGroupTitle, new Map());
+            continue;
+          }
+          if (rowValuesEqual(row, headers)) continue;
+          const recordId = String(row[0] || '');
+          if (!recordId) continue;
+          if (!groupsMap.has(currentGroupTitle)) groupsMap.set(currentGroupTitle, new Map());
+          groupsMap.get(currentGroupTitle).set(recordId, row);
+        }
+
+        for (const item of worksheet.items) {
+          const recordId = String(item.row?.[0] || '');
+          if (!recordId) continue;
+          for (const groupRecords of groupsMap.values()) {
+            groupRecords.delete(recordId);
+          }
+          if (!item.remove) {
+            const targetGroup = item.groupTitle || worksheet.groupTitle;
+            if (!groupsMap.has(targetGroup)) groupsMap.set(targetGroup, new Map());
+            groupsMap.get(targetGroup).set(recordId, item.row);
+          }
+        }
+
+        const groups = [...groupsMap.entries()]
+          .filter(([, groupRecords]) => groupRecords.size > 0)
+          .map(([title, groupRecords]) => {
+            const groupRows = [...groupRecords.values()];
+            if (sortGroupRows) groupRows.sort(sortGroupRows);
+            return { title, rows: groupRows };
+          });
+        const grouped = buildGroupedDateSheetRows(groups, headers);
+
+        await writeReplacedRows({
+          client,
+          spreadsheetId,
+          sheetId,
+          title: worksheet.title,
+          headers,
+          existingRows,
+          rows: grouped.rows,
+          titleRows: grouped.titleRows,
+          headerRows: grouped.headerRows,
+          mergeTitleRows: true,
+          resetStyles: true,
+          forceFormat,
+        });
+        return;
+      }
+
+      validateHeader(existingRows, headers);
 
       const lastColumn = columnName(headers.length);
       const quotedTitle = quoteTitle(worksheet.title);
       const existingRecordIndexes = new Map();
       existingRows.forEach((existingRow, index) => {
         const recordId = String(existingRow?.[0] || '');
-        if (recordId && recordId !== headers[0] && !recordId.startsWith('SEMESTER ')) {
+        if (recordId && recordId !== headers[0]) {
           existingRecordIndexes.set(recordId, index);
         }
       });
@@ -538,7 +672,7 @@ export const syncRowsToWorksheets = async ({
         }
       }
 
-      if (sortRows && !worksheet.groupTitle && additions.length > 0) {
+      if (sortRows && additions.length > 0) {
         const rowsById = new Map();
         for (const row of existingRows.slice(1)) {
           if (row?.[0]) rowsById.set(String(row[0]), row);
@@ -572,6 +706,7 @@ export const syncRowsToWorksheets = async ({
             spreadsheetId,
             sheetId,
             headers,
+            rows: [headers, ...sortedRows],
             rowCount: sortedRows.length + 1,
             headerRows: [0],
           });
@@ -596,43 +731,8 @@ export const syncRowsToWorksheets = async ({
       }
 
       let appendedRows = [];
-      let appendedTitles = 0;
-      const appendedTitleRows = [];
-      const appendedHeaderRows = [];
       if (additions.length > 0) {
-        if (worksheet.groupTitle) {
-          const grouped = new Map();
-          for (const item of additions) {
-            const title = item.groupTitle || worksheet.groupTitle;
-            const groupItems = grouped.get(title) || [];
-            groupItems.push(item.row);
-            grouped.set(title, groupItems);
-          }
-          let lastGroupTitle = '';
-          for (const existingRow of existingRows) {
-            if (String(existingRow?.[0] || '').startsWith('SEMESTER ')) {
-              lastGroupTitle = String(existingRow[0]);
-            }
-          }
-          const orderedGroups = [...grouped.entries()];
-          orderedGroups.sort(([leftTitle], [rightTitle]) => (
-            Number(rightTitle === lastGroupTitle) - Number(leftTitle === lastGroupTitle)
-          ));
-          for (const [title, groupRows] of orderedGroups) {
-            const addTitle = title !== lastGroupTitle || existingRows.length === 0;
-            if (addTitle) {
-              appendedTitleRows.push(existingRows.length + appendedRows.length);
-              appendedHeaderRows.push(existingRows.length + appendedRows.length + 1);
-              appendedRows.push([title], headers);
-              appendedTitles += 1;
-            }
-            appendedRows.push(...groupRows);
-            lastGroupTitle = title;
-          }
-        } else {
-          appendedRows = additions.map((item) => item.row);
-        }
-
+        appendedRows = additions.map((item) => item.row);
         await writeRequest(() => client.spreadsheets.values.append({
           spreadsheetId,
           range: `${quotedTitle}!A:${lastColumn}`,
@@ -642,7 +742,17 @@ export const syncRowsToWorksheets = async ({
         }), 'spreadsheets.values.append', { retryAmbiguous: false });
       }
 
-      if (updates.length > 0 || additions.length > 0 || removals.length > 0) {
+      if (forceFormat || updates.length > 0 || additions.length > 0 || removals.length > 0) {
+        const finalRows = existingRows.map((row) => [...row]);
+        for (const item of worksheet.items) {
+          const recordId = String(item.row?.[0] || '');
+          const rowIndex = existingRecordIndexes.get(recordId);
+          if (rowIndex !== undefined) {
+            finalRows[rowIndex] = item.remove ? [] : item.row;
+          }
+        }
+        finalRows.push(...appendedRows);
+
         const changedRowIndexes = [
           ...updates.map((update) => Number(update.range.match(/A(\d+):/)?.[1]) - 1),
           ...additions.map((item, index) => existingRows.length + index),
@@ -653,107 +763,39 @@ export const syncRowsToWorksheets = async ({
         const lastChangedRow = additions.length > 0
           ? existingRows.length + appendedRows.length
           : Math.max(firstChangedRow + 1, ...changedRowIndexes.map((index) => index + 1));
-        const requests = [{
-          repeatCell: {
-            range: {
-              sheetId,
-              startColumnIndex: 0,
-              endColumnIndex: headers.length,
-            },
-            cell: { userEnteredFormat: { wrapStrategy: 'CLIP' } },
-            fields: 'userEnteredFormat.wrapStrategy',
-          },
-        }, ...dateColumnFormatRequests(sheetId, headers), {
-          autoResizeDimensions: {
-            dimensions: {
-              sheetId,
-              dimension: 'COLUMNS',
-              startIndex: 0,
-              endIndex: headers.length,
-            },
-          },
-        }, {
-          repeatCell: {
-            range: {
-              sheetId,
-              startColumnIndex: 0,
-              endColumnIndex: headers.length,
-            },
-            cell: { userEnteredFormat: { wrapStrategy: 'WRAP' } },
-            fields: 'userEnteredFormat.wrapStrategy',
-          },
-        }, {
-          autoResizeDimensions: {
-            dimensions: {
-              sheetId,
-              dimension: 'ROWS',
-              startIndex: firstChangedRow,
-              endIndex: Math.max(firstChangedRow + 1, lastChangedRow),
-            },
-          },
-        }];
-
-        if (worksheet.groupTitle && additions.length > 0) {
-          for (let groupIndex = 0; groupIndex < appendedTitles; groupIndex += 1) {
-            const titleRow = appendedTitleRows[groupIndex];
-            const headerRow = appendedHeaderRows[groupIndex];
-            requests.push({
-              mergeCells: {
-                range: {
-                  sheetId,
-                  startRowIndex: titleRow,
-                  endRowIndex: titleRow + 1,
-                  startColumnIndex: 0,
-                  endColumnIndex: headers.length,
-                },
-                mergeType: 'MERGE_ALL',
+        const requests = [
+          ...dateColumnFormatRequests(sheetId, headers),
+          ...columnWidthRequests({ sheetId, headers, rows: finalRows }),
+          {
+            repeatCell: {
+              range: {
+                sheetId,
+                startColumnIndex: 0,
+                endColumnIndex: headers.length,
               },
-            });
-            requests.push(rowFormatRequest(
-              sheetId,
-              titleRow,
-              headers.length,
-              TITLE_ROW_FORMAT,
-              'userEnteredFormat(backgroundColor,wrapStrategy,horizontalAlignment,textFormat,verticalAlignment)'
-            ), rowFormatRequest(
-              sheetId,
-              headerRow,
-              headers.length,
-              HEADER_ROW_FORMAT,
-              'userEnteredFormat(backgroundColor,textFormat,verticalAlignment)'
-            ));
-          }
-        }
-
-        if (worksheet.groupTitle) {
-          existingRows.forEach((row, rowIndex) => {
-            if (String(row?.[0] || '').startsWith('SEMESTER ')) {
-              requests.push(rowFormatRequest(
+              cell: { userEnteredFormat: { wrapStrategy: 'WRAP' } },
+              fields: 'userEnteredFormat.wrapStrategy',
+            },
+          },
+          {
+            autoResizeDimensions: {
+              dimensions: {
                 sheetId,
-                rowIndex,
-                headers.length,
-                TITLE_ROW_FORMAT,
-                'userEnteredFormat(backgroundColor,wrapStrategy,horizontalAlignment,textFormat,verticalAlignment)'
-              ));
-            } else if (rowValuesEqual(row, headers)) {
-              requests.push(rowFormatRequest(
-                sheetId,
-                rowIndex,
-                headers.length,
-                HEADER_ROW_FORMAT,
-                'userEnteredFormat(backgroundColor,textFormat,verticalAlignment)'
-              ));
-            }
-          });
-        } else {
-          requests.push(rowFormatRequest(
+                dimension: 'ROWS',
+                startIndex: firstChangedRow,
+                endIndex: Math.max(firstChangedRow + 1, lastChangedRow),
+              },
+            },
+          },
+          rowFormatRequest(
             sheetId,
             0,
             headers.length,
             HEADER_ROW_FORMAT,
             'userEnteredFormat(backgroundColor,textFormat,verticalAlignment)'
-          ));
-        }
+          ),
+        ];
+
         await writeRequest(() => client.spreadsheets.batchUpdate({
           spreadsheetId,
           requestBody: { requests },

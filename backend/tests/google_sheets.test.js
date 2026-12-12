@@ -7,11 +7,13 @@ import {
   ALL_SECTIONS_TAB_TITLE,
   compareRowsByDate,
   compareRowsByDateDescending,
+  compareRowsByRollNumber,
   buildGroupedDateSheetRows,
   getClassTabTitle,
   getInclusiveDateKeys,
   getRequestWorksheets,
   getSectionLabel,
+  getSemesterGroupTitle,
   toSheetDateValue,
   formatPeriodList,
   isDateInRange,
@@ -185,7 +187,7 @@ test('expands inclusive event date ranges into ISO worksheet names', () => {
   assert.throws(() => getInclusiveDateKeys('2026-02-31', '2026-03-01'), /Invalid Google Sheets date range/);
 });
 
-test('converts sheet dates to numeric values for dd/mm/yyyy display and chronological sorting', () => {
+test('converts sheet dates to numeric values for dd-mm-yyyy display and chronological sorting', () => {
   const date = toSheetDateValue('2026-12-10');
   const timestamp = toSheetDateValue('2026-12-10T17:35:12.000Z');
   const expected = Date.UTC(2026, 11, 10) / 86_400_000 + 25_569;
@@ -201,26 +203,47 @@ test('converts sheet dates to numeric values for dd/mm/yyyy display and chronolo
   assert.deepEqual(rows.sort(compareRowsByDate([1])).map((row) => row[0]), ['older', 'newer']);
 });
 
-test('matches event dates inclusively and groups date-sheet rows by semester and section', () => {
+test('matches event dates inclusively and groups date-sheet rows by semester only', () => {
   assert.equal(isDateInRange('2026-12-09', '2026-12-08', '2026-12-10'), true);
   assert.equal(isDateInRange('2026-12-11', '2026-12-08', '2026-12-10'), false);
+  assert.equal(getSemesterGroupTitle(5), 'SEMESTER V');
 
-  const headers = ['Request ID', 'Student Name'];
+  const headers = ['Request ID', 'Student Name', 'Roll Number', 'Section'];
   const result = buildGroupedDateSheetRows([
-    { semester: 5, sectionLabel: 'CSE-B', rows: [['b-request', 'B Student']] },
-    { semester: 3, sectionLabel: 'CSE-A', rows: [['a-request', 'A Student']] },
+    { semester: 5, rows: [['b-request', 'B Student', '0105CS241092', 'CSE-B']] },
+    { title: 'STAFF', rows: [['staff-leave', 'Dr. Faculty', '', '']] },
+    { semester: 3, rows: [['a-request', 'A Student', '0105CS251010', 'CSE-A']] },
   ], headers);
 
   assert.deepEqual(result.rows, [
-    ['SEMESTER III - SECTION CSE-A'],
+    ['SEMESTER III'],
     headers,
-    ['a-request', 'A Student'],
-    ['SEMESTER V - SECTION CSE-B'],
+    ['a-request', 'A Student', '0105CS251010', 'CSE-A'],
+    ['SEMESTER V'],
     headers,
-    ['b-request', 'B Student'],
+    ['b-request', 'B Student', '0105CS241092', 'CSE-B'],
+    ['STAFF'],
+    headers,
+    ['staff-leave', 'Dr. Faculty', '', ''],
   ]);
-  assert.deepEqual(result.titleRows, [0, 3]);
-  assert.deepEqual(result.headerRows, [1, 4]);
+  assert.deepEqual(result.titleRows, [0, 3, 6]);
+  assert.deepEqual(result.headerRows, [1, 4, 7]);
+});
+
+test('sorts rows ascending by roll number within grouped sheets', () => {
+  const compare = compareRowsByRollNumber(2, [1]);
+  const rows = [
+    ['id-3', 'Manas', '0105CS241217'],
+    ['id-1', 'Ashutosh', '0105CS241092'],
+    ['id-2', 'Ayushman', '0105CS241114'],
+    ['id-staff', 'Faculty', ''],
+  ];
+  assert.deepEqual(rows.sort(compare).map((row) => row[0]), [
+    'id-1',
+    'id-2',
+    'id-3',
+    'id-staff',
+  ]);
 });
 
 test('sorts sheet rows by application date and then event date', () => {
@@ -286,31 +309,21 @@ test('creates overview, class, and date tabs and upserts records in date order',
       && request.autoResizeDimensions.dimensions.endIndex === 3
   )));
   assert.ok(fake.formattingRequests.some((request) => (
-    request.autoResizeDimensions?.dimensions.dimension === 'COLUMNS'
-      && request.autoResizeDimensions.dimensions.endIndex === headers.length
-  )));
-  assert.ok(fake.formattingRequests.some((request) => (
     request.repeatCell?.cell.userEnteredFormat.textFormat?.bold === true
       && request.repeatCell.cell.userEnteredFormat.backgroundColor?.red === 0.84
   )));
   assert.ok(fake.formattingRequests.some((request) => (
-    request.repeatCell?.cell.userEnteredFormat.numberFormat?.pattern === 'dd/mm/yyyy'
+    request.repeatCell?.cell.userEnteredFormat.numberFormat?.pattern === 'dd-mm-yyyy'
   )));
-  const clipIndex = fake.formattingRequests.findIndex((request) => (
-    request.repeatCell?.cell.userEnteredFormat.wrapStrategy === 'CLIP'
+  const colWidthUpdates = fake.formattingRequests.filter((request) => (
+    request.updateDimensionProperties?.dimensions === undefined
+      && request.updateDimensionProperties?.range?.dimension === 'COLUMNS'
   ));
-  const resizeIndex = fake.formattingRequests.findIndex((request) => (
-    request.autoResizeDimensions?.dimensions.dimension === 'COLUMNS'
-  ));
-  const wrapIndex = fake.formattingRequests.findIndex((request, index) => (
-    index > resizeIndex
-      && request.repeatCell?.cell.userEnteredFormat.wrapStrategy === 'WRAP'
-  ));
-  assert.ok(clipIndex >= 0 && clipIndex < resizeIndex && resizeIndex < wrapIndex);
-  assert.equal(
-    fake.formattingRequests.some((request) => request.updateDimensionProperties),
-    false
-  );
+  assert.equal(colWidthUpdates.length > 0, true);
+  assert.ok(colWidthUpdates.every((request) => (
+    request.updateDimensionProperties.properties.pixelSize >= 85
+      && request.updateDimensionProperties.properties.pixelSize <= 360
+  )));
 });
 
 test('batches multiple new rows and makes repeated upserts idempotent', async () => {
@@ -388,40 +401,76 @@ test('batches multiple new rows and makes repeated upserts idempotent', async ()
   assert.equal(fake.data.get('All Sections').length, 3);
 });
 
-test('appends grouped date rows in one request and auto-sizes wrapped rows', async () => {
+test('appends grouped date rows sorted by semester and roll number and sets explicit column widths', async () => {
   const fake = makeFakeSheets();
-  const headers = ['Request ID', 'Reason / Description'];
-  const groupTitle = 'SEMESTER V - SECTION CSE-A';
+  const headers = ['Request ID', 'Student Name', 'Roll Number', 'Reason / Description'];
   await syncRowsToWorksheets({
     client: fake.client,
     spreadsheetId: 'spreadsheet',
     headers,
+    sortGroupRows: compareRowsByRollNumber(2, [1]),
     items: [
       {
-        row: ['request-1', 'A long reason that should wrap to multiple lines'],
-        groupTitle,
-        worksheets: [{ title: '2026-12-10', groupTitle }],
+        row: ['request-2', 'Manas', '0105CS241217', 'A long reason that should wrap to multiple lines in the sheet'],
+        groupTitle: 'SEMESTER V',
+        worksheets: [{ title: '2026-12-10', groupTitle: 'SEMESTER V' }],
       },
       {
-        row: ['request-2', 'Another long explanation'],
-        groupTitle,
-        worksheets: [{ title: '2026-12-10', groupTitle }],
+        row: ['request-1', 'Ashutosh', '0105CS241092', 'Short reason'],
+        groupTitle: 'SEMESTER V',
+        worksheets: [{ title: '2026-12-10', groupTitle: 'SEMESTER V' }],
       },
     ],
   });
 
   assert.deepEqual(fake.data.get('2026-12-10'), [
-    [`${groupTitle}`],
+    ['SEMESTER V'],
     headers,
-    ['request-1', 'A long reason that should wrap to multiple lines'],
-    ['request-2', 'Another long explanation'],
+    ['request-1', 'Ashutosh', '0105CS241092', 'Short reason'],
+    ['request-2', 'Manas', '0105CS241217', 'A long reason that should wrap to multiple lines in the sheet'],
   ]);
-  assert.equal(fake.updates.filter((update) => update.range.endsWith('!A:B')).length, 1);
+  assert.equal(fake.updates.filter((update) => update.range.endsWith('!A:D')).length, 1);
+
+  // Incremental insertion of an earlier semester and intermediate roll number preserves semester & roll-number order
+  await syncRowsToWorksheets({
+    client: fake.client,
+    spreadsheetId: 'spreadsheet',
+    headers,
+    sortGroupRows: compareRowsByRollNumber(2, [1]),
+    items: [
+      {
+        row: ['request-sem3', 'Junior', '0105CS251005', 'Hackathon'],
+        groupTitle: 'SEMESTER III',
+        worksheets: [{ title: '2026-12-10', groupTitle: 'SEMESTER III' }],
+      },
+      {
+        row: ['request-3', 'Ayushman', '0105CS241114', 'Sports'],
+        groupTitle: 'SEMESTER V',
+        worksheets: [{ title: '2026-12-10', groupTitle: 'SEMESTER V' }],
+      },
+    ],
+  });
+
+  assert.deepEqual(fake.data.get('2026-12-10'), [
+    ['SEMESTER III'],
+    headers,
+    ['request-sem3', 'Junior', '0105CS251005', 'Hackathon'],
+    ['SEMESTER V'],
+    headers,
+    ['request-1', 'Ashutosh', '0105CS241092', 'Short reason'],
+    ['request-3', 'Ayushman', '0105CS241114', 'Sports'],
+    ['request-2', 'Manas', '0105CS241217', 'A long reason that should wrap to multiple lines in the sheet'],
+  ]);
   assert.ok(fake.formattingRequests.some((request) => (
     request.repeatCell?.cell.userEnteredFormat.wrapStrategy === 'WRAP'
   )));
   assert.ok(fake.formattingRequests.some((request) => (
     request.autoResizeDimensions?.dimensions.dimension === 'ROWS'
+  )));
+  assert.ok(fake.formattingRequests.some((request) => (
+    request.updateDimensionProperties?.range?.dimension === 'COLUMNS'
+      && request.updateDimensionProperties.range.startIndex === 2
+      && request.updateDimensionProperties.properties.pixelSize >= 120
   )));
 });
 
@@ -517,7 +566,6 @@ test('replaces grouped date-sheet contents and formats semester headings', async
   const grouped = buildGroupedDateSheetRows([
     {
       semester: 5,
-      sectionLabel: 'CSE-B',
       rows: [['id-1', 'A Student', '0105CS241101', 'CULTURAL', '2026-12-09', '2026-12-09', 'Approved']],
     },
   ], headers);
@@ -532,7 +580,7 @@ test('replaces grouped date-sheet contents and formats semester headings', async
   });
 
   assert.deepEqual(fake.data.get('2026-12-09'), [
-    ['SEMESTER V - SECTION CSE-B'],
+    ['SEMESTER V'],
     headers,
     ['id-1', 'A Student', '0105CS241101', 'CULTURAL', '2026-12-09', '2026-12-09', 'Approved'],
   ]);
@@ -552,10 +600,10 @@ test('replaces grouped date-sheet contents and formats semester headings', async
       && request.repeatCell.cell.userEnteredFormat.backgroundColor?.red === 0.84
   )));
   assert.ok(fake.formattingRequests.some((request) => (
-    request.repeatCell?.cell.userEnteredFormat.numberFormat?.pattern === 'dd/mm/yyyy'
+    request.repeatCell?.cell.userEnteredFormat.numberFormat?.pattern === 'dd-mm-yyyy'
   )));
   assert.ok(fake.formattingRequests.some((request) => (
-    request.autoResizeDimensions?.dimensions.dimension === 'COLUMNS'
+    request.updateDimensionProperties?.range?.dimension === 'COLUMNS'
   )));
 
   const writesBeforeNoopReconcile = fake.updates.length;

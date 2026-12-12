@@ -75,5 +75,7 @@ userSchema.statics.hashPassword = async function (password) {
   return bcrypt.hash(password, salt);
 };
 
+userSchema.index({ createdAt: -1 });
+
 const User = mongoose.model('User', userSchema);
 export default User;

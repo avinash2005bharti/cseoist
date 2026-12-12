@@ -4,10 +4,12 @@ import {
   leavesSpreadsheetId,
 } from '../../config/googleSheets.js';
 import {
+  ALL_SECTIONS_TAB_TITLE,
   getClassTabTitle,
   getInclusiveDateKeys,
-  getRequestWorksheets,
+  getSemesterGroupTitle,
   compareRowsByDate,
+  compareRowsByRollNumber,
   toSheetDateValue,
 } from '../googleSheets/sheets.utils.js';
 import { syncRowsToWorksheets } from '../googleSheets/worksheetSync.js';
@@ -43,11 +45,20 @@ const getClassSnapshot = (leave, student) => leave.classSnapshot?.semester
       sectionCode: student?.section?.code || '',
     };
 
+const getLeaveDateGroupTitle = (leave, classSnapshot) => (
+  leave.applicantRole === 'STUDENT'
+    ? getSemesterGroupTitle(classSnapshot?.semester)
+    : 'STAFF'
+);
+
+const sortLeaveDateRowsByRollNumber = compareRowsByRollNumber(3, [1]);
+
 const getLeaveRow = (leave) => {
   const classSnapshot = getClassSnapshot(leave, leave.student);
   const classTabTitle = leave.applicantRole === 'STUDENT'
     ? getClassTabTitle(classSnapshot)
     : 'STAFF';
+  const dateGroupTitle = getLeaveDateGroupTitle(leave, classSnapshot);
   const applicantName = leave.applicant?.name
     || leave.student?.user?.name
     || leave.teacher?.user?.name
@@ -77,10 +88,16 @@ const getLeaveRow = (leave) => {
   ];
   return {
     row,
-    worksheets: getRequestWorksheets(
-      classTabTitle,
-      getInclusiveDateKeys(leave.startDate, leave.endDate)
-    ),
+    groupTitle: dateGroupTitle,
+    worksheets: [
+      { title: ALL_SECTIONS_TAB_TITLE, index: 0 },
+      { title: classTabTitle, index: 1 },
+      ...getInclusiveDateKeys(leave.startDate, leave.endDate).map((title) => ({
+        title,
+        grouped: true,
+        groupTitle: dateGroupTitle,
+      })),
+    ],
   };
 };
 
@@ -102,7 +119,7 @@ const populateLeaves = (query) => query
     ],
   });
 
-export const processLeaveSyncBatch = async (leaveIds) => {
+export const processLeaveSyncBatch = async (leaveIds, { forceFormat = false } = {}) => {
   if (!leavesSpreadsheetId) {
     throw new Error('Set GOOGLE_SHEETS_LEAVES_SPREADSHEET_ID in backend/.env.');
   }
@@ -116,6 +133,8 @@ export const processLeaveSyncBatch = async (leaveIds) => {
     items,
     headers: LEAVE_SHEET_HEADERS,
     sortRows: compareRowsByDate([7, 8]),
+    sortGroupRows: sortLeaveDateRowsByRollNumber,
+    forceFormat,
   });
   console.info(`[Google Sheets] Synchronized ${items.length} leave record(s) in a batch.`);
 };
@@ -130,7 +149,7 @@ export const syncLeaveToSheet = async (leaveId) => {
   });
 };
 
-export const runLeaveReconciliation = async () => {
+export const runLeaveReconciliation = async ({ forceFormat = false } = {}) => {
   let processed = 0;
   for (;;) {
     const leaves = await LeaveApplication.find()
@@ -138,10 +157,11 @@ export const runLeaveReconciliation = async () => {
       .sort({ createdAt: 1, _id: 1 })
       .skip(processed)
       .limit(200)
+      .allowDiskUse(true)
       .lean();
     const leaveIds = leaves.map((leave) => leave._id.toString());
     if (leaveIds.length === 0) break;
-    await processLeaveSyncBatch(leaveIds);
+    await processLeaveSyncBatch(leaveIds, { forceFormat });
     processed += leaveIds.length;
   }
   return processed;

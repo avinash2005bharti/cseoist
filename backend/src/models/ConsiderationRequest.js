@@ -210,6 +210,8 @@ considerationRequestSchema.index({ student: 1, createdAt: -1 });
 considerationRequestSchema.index({ tg: 1, status: 1 });
 considerationRequestSchema.index({ status: 1, createdAt: 1 });
 considerationRequestSchema.index({ status: 1, endDate: 1 });
+considerationRequestSchema.index({ createdAt: -1 });
+considerationRequestSchema.index({ updatedAt: -1, createdAt: -1 });
 
 const ConsiderationRequest = mongoose.model('ConsiderationRequest', considerationRequestSchema);
 export default ConsiderationRequest;

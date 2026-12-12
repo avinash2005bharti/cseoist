@@ -479,7 +479,8 @@ export const getConsiderationsReport = async (query = {}, user = null) => {
       .populate('hodReview.reviewedBy', 'name email')
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 }),
+      .sort({ createdAt: -1 })
+      .allowDiskUse(true),
     ConsiderationRequest.countDocuments(filter),
   ]);
 
@@ -542,7 +543,8 @@ export const getLeavesReport = async (query = {}, user = null) => {
       .populate('finalReview.reviewedBy', 'name email')
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 }),
+      .sort({ createdAt: -1 })
+      .allowDiskUse(true),
     LeaveApplication.countDocuments(filter),
   ]);
 
@@ -753,7 +755,8 @@ export const exportConsiderationsToExcel = async (query, res, user) => {
     .populate('studentAudits.student', 'name rollNumber enrollmentNumber')
     .populate({ path: 'tg', populate: { path: 'user', select: 'name email' } })
     .populate('hodReview.reviewedBy', 'name email')
-    .sort({ createdAt: -1 });
+    .sort({ createdAt: -1 })
+    .allowDiskUse(true);
 
   // Fetch active sections for the target semester to build section tabs
   let sortedSections = [];
@@ -1058,7 +1061,8 @@ export const exportLeavesToExcel = async (query, res, user) => {
     .populate({ path: 'teacher', populate: { path: 'user', select: 'name email phone' } })
     .populate({ path: 'tg', populate: { path: 'user', select: 'name email' } })
     .populate('finalReview.reviewedBy', 'name email')
-    .sort({ createdAt: -1 });
+    .sort({ createdAt: -1 })
+    .allowDiskUse(true);
 
   // Fetch active sections for section tabs
   let sortedSections = [];

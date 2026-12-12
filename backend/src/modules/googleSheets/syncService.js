@@ -117,11 +117,13 @@ const processGroup = async (operation, jobs) => {
     const { processLeaveSyncBatch } = await import('../leaves/leaves.sheet.js');
     await processLeaveSyncBatch(ids);
   } else if (operation === 'RECONCILE_CONSIDERATIONS') {
+    const forceFormat = jobs.some((job) => Boolean(job.payload?.forceFormat));
     const { runConsiderationReconciliation } = await import('../considerations/considerations.sheet.js');
-    await runConsiderationReconciliation();
+    await runConsiderationReconciliation({ forceFormat });
   } else if (operation === 'RECONCILE_LEAVES') {
+    const forceFormat = jobs.some((job) => Boolean(job.payload?.forceFormat));
     const { runLeaveReconciliation } = await import('../leaves/leaves.sheet.js');
-    await runLeaveReconciliation();
+    await runLeaveReconciliation({ forceFormat });
   } else if (operation === 'ENSURE_CLASS_TABS') {
     const { processEnsureClassTabsBatch } = await import('./worksheetSetup.js');
     await processEnsureClassTabsBatch(jobs.map((job) => job.payload));

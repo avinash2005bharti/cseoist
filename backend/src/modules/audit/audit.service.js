@@ -15,7 +15,8 @@ export const getAuditLogs = async (query) => {
       .populate('actor', 'name email role')
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 }),
+      .sort({ createdAt: -1 })
+      .allowDiskUse(true),
     AuditLog.countDocuments(filter),
   ]);
 

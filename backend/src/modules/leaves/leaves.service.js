@@ -21,7 +21,6 @@ import {
 import { emitNotification, emitRequestUpdated, emitQueueChanged } from '../../sockets/emitters.js';
 import { resolveStudentTG } from '../considerations/considerations.service.js';
 import { syncLeaveToSheet } from './leaves.sheet.js';
-import { sendStatusNotificationEmail } from '../../utils/sendEmail.js';
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const EXPIRED_LEAVE_STATUSES = ['PENDING', 'RECOMMENDED_BY_TG', 'APPLIED'];
@@ -271,7 +270,8 @@ export const getMyLeaves = async (userId, query) => {
       .populate('tg', 'designation employeeId')
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 }),
+      .sort({ createdAt: -1 })
+      .allowDiskUse(true),
     LeaveApplication.countDocuments(filter),
   ]);
 
@@ -326,7 +326,8 @@ export const getTGLeaveQueue = async (user, query) => {
       })
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 }),
+      .sort({ createdAt: -1 })
+      .allowDiskUse(true),
     LeaveApplication.countDocuments(filter),
   ]);
 
@@ -468,7 +469,8 @@ export const getHODLeaveQueue = async (query = {}, user = null) => {
       .populate('finalReview.reviewedBy', 'name email')
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 }),
+      .sort({ createdAt: -1 })
+      .allowDiskUse(true),
     LeaveApplication.countDocuments(filter),
   ]);
 
@@ -566,7 +568,8 @@ export const getTGRecommendationsHistory = async (query = {}, user = null) => {
       .populate('finalReview.reviewedBy', 'name email role')
       .skip(skip)
       .limit(limit)
-      .sort({ updatedAt: -1, createdAt: -1 }),
+      .sort({ updatedAt: -1, createdAt: -1 })
+      .allowDiskUse(true),
     LeaveApplication.countDocuments(filter),
   ]);
 
@@ -771,22 +774,6 @@ export const tgReviewLeave = async (id, user, { decision, remarks }) => {
   });
   emitNotification(leave.applicant.toString(), notif);
 
-  // Send email notification to applicant
-  try {
-    const recipientUser = await User.findById(leave.applicant);
-    if (recipientUser?.email) {
-      sendStatusNotificationEmail(
-        recipientUser.email,
-        recipientUser.name,
-        'Student Leave Application',
-        newStatus.replace(/_/g, ' '),
-        remarks || ''
-      ).catch((err) => console.error('[Email Notification Error]:', err.message));
-    }
-  } catch (e) {
-    console.error('[Email Dispatch Failed]:', e.message);
-  }
-
   // If recommended, notify HOD of applicant's department only (and Admin)
   if (decision === 'RECOMMEND') {
     let deptId = null;
@@ -942,22 +929,6 @@ export const finalReviewLeave = async (id, user, { decision, remarks }) => {
     link: `/student/leaves/${leave._id}`,
   });
   emitNotification(leave.applicant.toString(), notif);
-
-  // Send email notification to applicant
-  try {
-    const recipientUser = await User.findById(leave.applicant);
-    if (recipientUser?.email) {
-      sendStatusNotificationEmail(
-        recipientUser.email,
-        recipientUser.name,
-        'Leave Application',
-        newStatus.replace(/_/g, ' '),
-        remarks || ''
-      ).catch((err) => console.error('[Email Notification Error]:', err.message));
-    }
-  } catch (e) {
-    console.error('[Email Dispatch Failed]:', e.message);
-  }
 
   // If student leave, notify TG
   if (leave.tg) {

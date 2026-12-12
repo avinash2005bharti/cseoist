@@ -13,7 +13,6 @@ import { captureClassSnapshot } from '../../utils/classSnapshot.js';
 import { parsePagination, buildPaginationMeta } from '../../utils/pagination.js';
 import { getTodayIST, isEndDateGteStartDate, rangesOverlap, isWithinConsiderationWindow } from '../../utils/dates.js';
 import { emitNotification, emitRequestUpdated, emitQueueChanged } from '../../sockets/emitters.js';
-import { sendStatusNotificationEmail } from '../../utils/sendEmail.js';
 import { syncConsiderationToSheet } from './considerations.sheet.js';
 
 const EXPIRED_CONSIDERATION_STATUSES = ['PENDING', 'RECOMMENDED_BY_TG', 'APPLIED'];
@@ -620,7 +619,8 @@ export const getTGQueue = async (user, query) => {
       .populate('studentAudits.auditedBy', 'name role')
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 }),
+      .sort({ createdAt: -1 })
+      .allowDiskUse(true),
     ConsiderationRequest.countDocuments(filter),
   ]);
 
@@ -726,7 +726,8 @@ export const getHODQueue = async (query = {}, user = null) => {
       .populate('hodReview.reviewedBy', 'name email')
       .skip(skip)
       .limit(limit)
-      .sort({ createdAt: -1 }),
+      .sort({ createdAt: -1 })
+      .allowDiskUse(true),
     ConsiderationRequest.countDocuments(filter),
   ]);
 
@@ -848,7 +849,8 @@ export const getTGRecommendationsHistory = async (query = {}, user = null) => {
       .populate('studentAudits.auditedBy', 'name role')
       .skip(skip)
       .limit(limit)
-      .sort({ updatedAt: -1, createdAt: -1 }),
+      .sort({ updatedAt: -1, createdAt: -1 })
+      .allowDiskUse(true),
     ConsiderationRequest.countDocuments(filter),
   ]);
 
@@ -1073,21 +1075,6 @@ export const tgReview = async (id, user, { decision, remarks }) => {
       });
       emitNotification(sUser._id.toString(), notif);
 
-      // Send email notification to student
-      try {
-        if (sUser.email) {
-          sendStatusNotificationEmail(
-            sUser.email,
-            sUser.name,
-            'Attendance Consideration Request',
-            newStatus.replace(/_/g, ' '),
-            remarks || ''
-          ).catch((err) => console.error('[Email Notification Error]:', err.message));
-        }
-      } catch (e) {
-        console.error('[Email Dispatch Failed]:', e.message);
-      }
-
       emitRequestUpdated([`user_${sUser._id}`], {
         kind: 'CONSIDERATION',
         id: request._id,
@@ -1261,21 +1248,6 @@ export const hodReview = async (id, user, { decision, remarks, approvedPeriods }
         link: `/student/considerations`,
       });
       emitNotification(sUser._id.toString(), notif);
-
-      // Send email notification to student
-      try {
-        if (sUser.email) {
-          sendStatusNotificationEmail(
-            sUser.email,
-            sUser.name,
-            `${request.isGroup ? 'Group ' : ''}Attendance Consideration Request`,
-            newStatus.replace(/_/g, ' '),
-            remarks || ''
-          ).catch((err) => console.error('[Email Notification Error]:', err.message));
-        }
-      } catch (e) {
-        console.error('[Email Dispatch Failed]:', e.message);
-      }
 
       emitRequestUpdated([`user_${sUser._id}`], {
         kind: 'CONSIDERATION',

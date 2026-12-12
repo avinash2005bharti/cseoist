@@ -9,9 +9,27 @@ const SEMESTER_ROMAN = {
   8: 'VIII',
 };
 
+const ROMAN_TO_SEMESTER = Object.fromEntries(
+  Object.entries(SEMESTER_ROMAN).map(([num, roman]) => [roman, Number(num)])
+);
+
 export const ALL_SECTIONS_TAB_TITLE = 'All Sections';
 
 export const semesterToRoman = (semester) => SEMESTER_ROMAN[Number(semester)] || null;
+
+export const getSemesterGroupTitle = (semester, fallback = 'UNASSIGNED') => {
+  const roman = semesterToRoman(semester);
+  return `SEMESTER ${roman || semester || fallback}`;
+};
+
+export const getSemesterOrderFromTitle = (title) => {
+  const text = String(title || '').trim().toUpperCase();
+  if (text === 'STAFF') return 1000;
+  const match = text.match(/^SEMESTER\s+([IVX]+|\d+)/);
+  if (!match) return 999;
+  const token = match[1];
+  return ROMAN_TO_SEMESTER[token] || (Number.isFinite(Number(token)) ? Number(token) : 999);
+};
 
 export const getSectionLetter = (classSnapshot) => {
   const candidates = [classSnapshot?.sectionCode, classSnapshot?.sectionName];
@@ -82,7 +100,7 @@ const normalizeDateForComparison = (value) => {
   }
   if (!value) return Number.NEGATIVE_INFINITY;
   const date = String(value || '');
-  const match = date.match(/^(\d{2})\/(\d{2})\/(\d{4})(?: (\d{2}):(\d{2}):(\d{2}))?$/);
+  const match = date.match(/^(\d{2})[\/-](\d{2})[\/-](\d{4})(?: (\d{2}):(\d{2}):(\d{2}))?$/);
   if (match) {
     return Date.UTC(
       Number(match[3]),
@@ -114,6 +132,22 @@ export const compareRowsByDateDescending = (dateIndexes) => {
   return (left, right) => compare(right, left);
 };
 
+export const compareRowsByRollNumber = (rollIndex, fallbackIndexes = []) => (left, right) => {
+  const leftRoll = String(left?.[rollIndex] ?? '').trim();
+  const rightRoll = String(right?.[rollIndex] ?? '').trim();
+  if (leftRoll && rightRoll) {
+    const cmp = leftRoll.localeCompare(rightRoll, undefined, { numeric: true, sensitivity: 'base' });
+    if (cmp !== 0) return cmp;
+  } else if (leftRoll || rightRoll) {
+    return leftRoll ? -1 : 1;
+  }
+  for (const idx of fallbackIndexes) {
+    const cmp = String(left?.[idx] ?? '').localeCompare(String(right?.[idx] ?? ''), undefined, { sensitivity: 'base' });
+    if (cmp !== 0) return cmp;
+  }
+  return String(left?.[0] ?? '').localeCompare(String(right?.[0] ?? ''));
+};
+
 export const sortDateTabTitlesDescending = (titles) => (
   [...titles].sort((left, right) => right.localeCompare(left))
 );
@@ -127,19 +161,23 @@ export const formatPeriodList = (periods) => (
 );
 
 export const buildGroupedDateSheetRows = (groups, headers) => {
-  const sortedGroups = [...groups].sort((left, right) => (
-    Number(left.semester || 0) - Number(right.semester || 0)
-    || String(left.sectionLabel || '').localeCompare(String(right.sectionLabel || ''))
-  ));
+  const resolveTitle = (group) => group.title || getSemesterGroupTitle(group.semester);
+  const sortedGroups = [...groups].sort((left, right) => {
+    const leftTitle = resolveTitle(left);
+    const rightTitle = resolveTitle(right);
+    return (
+      getSemesterOrderFromTitle(leftTitle) - getSemesterOrderFromTitle(rightTitle)
+      || leftTitle.localeCompare(rightTitle)
+    );
+  });
   const rows = [];
   const titleRows = [];
   const headerRows = [];
 
   for (const group of sortedGroups) {
-    const semester = semesterToRoman(group.semester) || group.semester || 'UNASSIGNED';
-    const section = group.sectionLabel || 'UNASSIGNED';
+    const title = resolveTitle(group);
     titleRows.push(rows.length);
-    rows.push([`SEMESTER ${semester} - SECTION ${section}`]);
+    rows.push([title]);
     headerRows.push(rows.length);
     rows.push(headers);
     rows.push(...group.rows);

@@ -9,12 +9,13 @@ import {
   getClassTabTitle,
   getInclusiveDateKeys,
   getSectionLabel,
+  getSemesterGroupTitle,
   compareRowsByDateDescending,
+  compareRowsByRollNumber,
   toSheetDateValue,
   formatPeriodList,
   isDateInRange,
   sortDateTabTitlesDescending,
-  semesterToRoman,
 } from '../googleSheets/sheets.utils.js';
 import {
   runGoogleSheetsRequest,
@@ -113,8 +114,10 @@ const isSectionTab = (title) => (
 );
 
 const getDateGroupTitle = (requestData) => (
-  `SEMESTER ${semesterToRoman(requestData.classSnapshot.semester) || 'UNASSIGNED'} - SECTION ${requestData.sectionLabel || 'UNASSIGNED'}`
+  getSemesterGroupTitle(requestData.classSnapshot?.semester)
 );
+
+const sortDateRowsByRollNumber = compareRowsByRollNumber(2, [1]);
 
 export const reorderConsiderationDateTabs = async () => {
   const response = await runGoogleSheetsRequest(() => sheets.spreadsheets.get({
@@ -150,7 +153,7 @@ export const reorderConsiderationDateTabs = async () => {
   }), 'spreadsheets.batchUpdate reorder date tabs');
 };
 
-const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
+const syncApprovedConsiderations = ({ forceFormat = false } = {}) => withSheetSyncLock(async () => {
   if (!considerationsSpreadsheetId) {
     throw new Error(
       'Set GOOGLE_SHEETS_CONSIDERATIONS_SPREADSHEET_ID or the legacy GOOGLE_SHEETS_SPREADSHEET_ID in backend/.env.'
@@ -168,7 +171,8 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
     })
     .populate({ path: 'tg', populate: { path: 'user', select: 'name' } })
     .populate('tgReview.reviewedBy', 'name')
-    .populate('hodReview.reviewedBy', 'name');
+    .populate('hodReview.reviewedBy', 'name')
+    .allowDiskUse(true);
 
   const sheetMetadata = await runGoogleSheetsRequest(() => sheets.spreadsheets.get({
     spreadsheetId: considerationsSpreadsheetId,
@@ -193,14 +197,14 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
 
     for (const date of eventDates) {
       const groups = dateGroups.get(date) || new Map();
-      const groupKey = `${requestData.classSnapshot.semester || ''}:${requestData.sectionLabel}`;
-      const group = groups.get(groupKey) || {
+      const groupTitle = getDateGroupTitle(requestData);
+      const group = groups.get(groupTitle) || {
+        title: groupTitle,
         semester: requestData.classSnapshot.semester,
-        sectionLabel: requestData.sectionLabel,
         rows: [],
       };
       group.rows.push(requestData.row);
-      groups.set(groupKey, group);
+      groups.set(groupTitle, group);
       dateGroups.set(date, groups);
     }
   }
@@ -226,6 +230,7 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
     headerRows: [0],
     index: 0,
     freezeHeader: true,
+    forceFormat,
   });
 
   for (const title of sectionTitles) {
@@ -241,12 +246,13 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
       headerRows: [0],
       index: 1,
       freezeHeader: true,
+      forceFormat,
     });
   }
 
   for (const title of sortDateTabTitlesDescending([...dateTitles])) {
     const groups = [...(dateGroups.get(title)?.values() || [])]
-      .map((group) => ({ ...group, rows: group.rows.sort(sortRows) }));
+      .map((group) => ({ ...group, rows: group.rows.sort(sortDateRowsByRollNumber) }));
     const groupedRows = buildGroupedDateSheetRows(groups, CONSIDERATION_SHEET_HEADERS);
     await replaceWorksheetContents({
       client: sheets,
@@ -257,6 +263,7 @@ const syncApprovedConsiderations = () => withSheetSyncLock(async () => {
       titleRows: groupedRows.titleRows,
       headerRows: groupedRows.headerRows,
       mergeTitleRows: true,
+      forceFormat,
     });
   }
 
@@ -319,12 +326,15 @@ export const processConsiderationSyncBatch = async (requestIds) => {
     items,
     headers: CONSIDERATION_SHEET_HEADERS,
     sortRows: compareRowsByDateDescending([7, 8]),
+    sortGroupRows: sortDateRowsByRollNumber,
   });
   await reorderConsiderationDateTabs();
   console.info(`[Google Sheets] Synchronized ${items.length} consideration record(s) in a batch.`);
 };
 
-export const runConsiderationReconciliation = async () => syncApprovedConsiderations();
+export const runConsiderationReconciliation = async (options = {}) => (
+  syncApprovedConsiderations(options)
+);
 
 export const syncConsiderationToSheet = async (requestId) => {
   const request = await ConsiderationRequest.findById(requestId).select('_id updatedAt');
