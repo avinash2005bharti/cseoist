@@ -278,7 +278,13 @@ export const ensureHealthyServer = async ({ force = false } = {}) => {
           setActiveServer(candidate);
           lastHealthSucceeded = true;
           lastHealthCheckAt = Date.now();
+          logFrontendBackendStatus(candidate.backendUrl, 'Health check: ok');
           return candidate;
+        }
+        if (typeof window !== 'undefined') {
+          console.warn(
+            `[Frontend Connection] Backend unreachable/error: ${candidate.backendUrl} | Switching to next server | Socket client: ${formatSocketClientStatus()}`
+          );
         }
       }
       lastHealthSucceeded = false;
@@ -295,6 +301,51 @@ export const ensureHealthyServer = async ({ force = false } = {}) => {
 export const getActiveBackendUrl = () => activeBackendUrl;
 export const getBackupBackendUrl = () => backupServerUrl;
 export const getBackupBackendUrls = () => backupServerUrls;
+
+const socketConnectionState = {
+  status: 'disconnected',
+  backendUrl: activeBackendUrl,
+  socketId: null,
+  detail: '',
+};
+
+const formatSocketClientStatus = () => {
+  const { status, socketId, detail } = socketConnectionState;
+  if (status === 'connected') {
+    return socketId ? `connected (id=${socketId})` : 'connected';
+  }
+  if (status === 'failed') {
+    return detail ? `failed (${detail})` : 'failed';
+  }
+  if (status === 'connecting') {
+    return 'connecting';
+  }
+  return detail ? `disconnected (${detail})` : 'disconnected';
+};
+
+export const setSocketConnectionStatus = ({
+  status = 'disconnected',
+  backendUrl = activeBackendUrl,
+  socketId = null,
+  detail = '',
+} = {}) => {
+  socketConnectionState.status = status;
+  socketConnectionState.backendUrl = backendUrl || activeBackendUrl;
+  socketConnectionState.socketId = socketId;
+  socketConnectionState.detail = detail;
+};
+
+export const getSocketConnectionStatus = () => ({
+  ...socketConnectionState,
+  label: formatSocketClientStatus(),
+});
+
+const logFrontendBackendStatus = (backendUrl, extra = '') => {
+  if (typeof window === 'undefined') return;
+  console.info(
+    `[Frontend Connection] Backend connected: ${backendUrl} | Socket client: ${formatSocketClientStatus()}${extra ? ` | ${extra}` : ''}`
+  );
+};
 
 export const LOADING_EVENT_NAME = 'campusflow_loading_change';
 const activeLoadingTokens = new Set();
@@ -385,6 +436,11 @@ const processQueue = (error, token = null) => {
 apiClient.interceptors.response.use(
   (response) => {
     endRequestLoading(response?.config);
+    if (!response?.config?._skipHealthGate) {
+      const usedBackend = extractOrigin(response?.config?.baseURL || activeApiBaseUrl);
+      const reqPath = String(response?.config?.url || '');
+      logFrontendBackendStatus(usedBackend, `${String(response?.config?.method || 'GET').toUpperCase()} ${reqPath}`);
+    }
     return response.data; // unwraps { success, data, meta }
   },
   async (error) => {

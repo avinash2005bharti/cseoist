@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import env, { envSchema, normalizeEnvAliases } from '../src/config/env.js';
 import { isOriginAllowed, corsOptions } from '../src/config/cors.js';
+import { extractSocketClientOrigin, getSocketConnectionSummary } from '../src/sockets/index.js';
 
 const withEnv = async (overrides, fn) => {
   const previous = {};
@@ -127,4 +128,17 @@ test('allows any origin when CORS_ALLOW_ALL is enabled and passes credentials ca
     }
   );
   assert.equal(corsOptions.optionsSuccessStatus, 204);
+});
+
+test('extractSocketClientOrigin and getSocketConnectionSummary report frontend origin and socket status', () => {
+  assert.equal(
+    extractSocketClientOrigin({ origin: 'https://cseoist-b43a.onrender.com/' }),
+    'https://cseoist-b43a.onrender.com'
+  );
+  assert.equal(
+    extractSocketClientOrigin({ referer: 'https://cseoist.onvoroa.com/login' }),
+    'https://cseoist.onvoroa.com'
+  );
+  assert.equal(extractSocketClientOrigin({}), 'direct/same-origin');
+  assert.equal(getSocketConnectionSummary('https://cseoist-b43a.onrender.com'), 'disconnected');
 });

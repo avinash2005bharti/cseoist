@@ -6,6 +6,8 @@ export {
   getActiveBackendUrl,
   getBackupBackendUrl,
   ensureHealthyServer,
+  setSocketConnectionStatus,
+  getSocketConnectionStatus,
 } from './client.js';
 export { authApi } from './authApi.js';
 export { considerationApi } from './considerationApi.js';

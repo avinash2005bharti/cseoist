@@ -6,6 +6,7 @@ import morgan from 'morgan';
 import mongoose from 'mongoose';
 import env from './config/env.js';
 import corsOptions from './config/cors.js';
+import { extractSocketClientOrigin, getSocketConnectionSummary } from './sockets/index.js';
 import { generalLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 
@@ -46,6 +47,14 @@ app.use(cookieParser());
 
 // Request logging
 if (env.NODE_ENV !== 'test') {
+  app.use((req, res, next) => {
+    const clientUrl = extractSocketClientOrigin(req.headers);
+    const socketStatus = getSocketConnectionSummary(clientUrl);
+    console.info(
+      `[Backend Connection] Connected with frontend: ${clientUrl} | Request: ${req.method} ${req.originalUrl} | Socket: ${socketStatus}`
+    );
+    next();
+  });
   app.use(morgan('dev'));
 }
 

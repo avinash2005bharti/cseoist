@@ -11,6 +11,7 @@ import {
   uploadApi,
   settingsApi,
   ensureHealthyServer,
+  setSocketConnectionStatus,
 } from '../api';
 import { switchToBackup, getBackupBackendUrls } from '../api/client.js';
 
@@ -252,6 +253,10 @@ export function ERPProvider({ children }) {
   // Real-Time Socket.IO connection
   useEffect(() => {
     if (!isAuthenticated || !getAuthToken()) {
+      setSocketConnectionStatus({
+        status: 'disconnected',
+        backendUrl: activeSocketBackendUrl || getActiveBackendUrl(),
+      });
       if (socket) {
         socket.disconnect();
         setSocket(null);
@@ -270,9 +275,40 @@ export function ERPProvider({ children }) {
     let socketInstance;
 
     const connectSocket = (url) => {
+      setSocketConnectionStatus({ status: 'connecting', backendUrl: url });
       const instance = io(url, socketOptions);
 
+      instance.on('connect', () => {
+        setSocketConnectionStatus({
+          status: 'connected',
+          backendUrl: url,
+          socketId: instance.id || null,
+        });
+        console.info(
+          `[Frontend Connection] Backend connected: ${url} | Socket client: connected (id=${instance.id})`
+        );
+      });
+
+      instance.on('disconnect', (reason) => {
+        setSocketConnectionStatus({
+          status: 'disconnected',
+          backendUrl: url,
+          detail: reason || '',
+        });
+        console.info(
+          `[Frontend Connection] Backend connected: ${url} | Socket client: disconnected (${reason})`
+        );
+      });
+
       instance.on('connect_error', (err) => {
+        setSocketConnectionStatus({
+          status: 'failed',
+          backendUrl: url,
+          detail: err.message || 'connect_error',
+        });
+        console.warn(
+          `[Frontend Connection] Backend connected: ${url} | Socket client: failed (${err.message})`
+        );
         const nextBackupUrl = backupSocketUrls.find((candidate) => !triedSocketUrls.has(candidate));
         if (nextBackupUrl) {
           triedSocketUrls.add(nextBackupUrl);
@@ -282,7 +318,6 @@ export function ERPProvider({ children }) {
           setSocket(socketInstance);
           return;
         }
-        console.warn('Realtime feed notice:', err.message);
       });
 
       instance.on('new_notification', (data) => {

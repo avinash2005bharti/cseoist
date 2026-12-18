@@ -5,7 +5,9 @@ import {
   buildServerCandidates,
   ensureHealthyServer,
   getActiveBackendUrl,
+  getSocketConnectionStatus,
   setServerCandidates,
+  setSocketConnectionStatus,
   splitUrlList,
 } from '../src/api/client.js';
 
@@ -72,6 +74,20 @@ test('checks primary server health first and switches automatically to backup be
       'https://backup-live.onrender.com/api/v1/auth/login',
     ]);
     assert.equal(getActiveBackendUrl(), 'https://backup-live.onrender.com');
+
+    setSocketConnectionStatus({
+      status: 'connected',
+      backendUrl: 'https://backup-live.onrender.com',
+      socketId: 'sock-123',
+    });
+    assert.equal(getSocketConnectionStatus().label, 'connected (id=sock-123)');
+
+    setSocketConnectionStatus({
+      status: 'failed',
+      backendUrl: 'https://backup-live.onrender.com',
+      detail: 'websocket error',
+    });
+    assert.equal(getSocketConnectionStatus().label, 'failed (websocket error)');
   } finally {
     apiClient.defaults.adapter = originalAdapter;
   }
@@ -123,6 +139,20 @@ test('apiClient fails over mid-session if primary drops after initial check', as
       'https://backup-live.onrender.com/api/v1',
     ]);
     assert.equal(getActiveBackendUrl(), 'https://backup-live.onrender.com');
+
+    setSocketConnectionStatus({
+      status: 'connected',
+      backendUrl: 'https://backup-live.onrender.com',
+      socketId: 'sock-123',
+    });
+    assert.equal(getSocketConnectionStatus().label, 'connected (id=sock-123)');
+
+    setSocketConnectionStatus({
+      status: 'failed',
+      backendUrl: 'https://backup-live.onrender.com',
+      detail: 'websocket error',
+    });
+    assert.equal(getSocketConnectionStatus().label, 'failed (websocket error)');
   } finally {
     apiClient.defaults.adapter = originalAdapter;
   }
