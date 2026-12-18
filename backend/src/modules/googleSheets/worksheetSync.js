@@ -2,7 +2,7 @@ import {
   runGoogleSheetsRequest,
   runQuotaAwareWrite,
 } from './quotaAwareSheets.js';
-import { buildGroupedDateSheetRows, orderWorksheetTabs } from './sheets.utils.js';
+import { ALL_SECTIONS_TAB_TITLE, buildGroupedDateSheetRows, getSemesterGroupTitle, orderWorksheetTabs } from './sheets.utils.js';
 
 const locks = new Map();
 const worksheetCache = new Map();
@@ -191,8 +191,11 @@ const ensureWorksheet = async (client, spreadsheetId, title, index) => {
 
 const validateHeader = (existingRows, headers) => {
   if (existingRows.length === 0) return;
-  const existingHeader = existingRows[0] || [];
-  if (headers.some((header, index) => existingHeader[index] !== header)) {
+  const firstRow = existingRows[0] || [];
+  const headerRow = isGroupTitleRow(firstRow, headers) && existingRows[1]
+    ? existingRows[1]
+    : firstRow;
+  if (headers.some((header, index) => headerRow[index] !== header)) {
     throw new Error(`Worksheet header does not match the expected format: "${headers[0]}".`);
   }
 };
@@ -306,6 +309,13 @@ const formatWorksheet = async ({
     requests.push({
       updateSheetProperties: {
         properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
+        fields: 'gridProperties.frozenRowCount',
+      },
+    });
+  } else if (resetStyles) {
+    requests.push({
+      updateSheetProperties: {
+        properties: { sheetId, gridProperties: { frozenRowCount: 0 } },
         fields: 'gridProperties.frozenRowCount',
       },
     });
@@ -585,12 +595,15 @@ export const syncRowsToWorksheets = async ({
 
       if (worksheet.groupTitle) {
         const groupsMap = new Map();
+        const semesterColIndex = headers.findIndex((header) => /^Semester$/i.test(String(header || '').trim()));
         let currentGroupTitle = worksheet.groupTitle;
+        let seenGroupBanner = false;
         for (const row of existingRows) {
           if (!row || row.length === 0 || row.every((cell) => cell === '' || cell === null || cell === undefined)) {
             continue;
           }
           if (isGroupTitleRow(row, headers)) {
+            seenGroupBanner = true;
             currentGroupTitle = String(row[0]).trim();
             if (!groupsMap.has(currentGroupTitle)) groupsMap.set(currentGroupTitle, new Map());
             continue;
@@ -598,8 +611,11 @@ export const syncRowsToWorksheets = async ({
           if (rowValuesEqual(row, headers)) continue;
           const recordId = String(row[0] || '');
           if (!recordId) continue;
-          if (!groupsMap.has(currentGroupTitle)) groupsMap.set(currentGroupTitle, new Map());
-          groupsMap.get(currentGroupTitle).set(recordId, row);
+          const rowGroupTitle = !seenGroupBanner && semesterColIndex >= 0 && row[semesterColIndex]
+            ? getSemesterGroupTitle(row[semesterColIndex])
+            : currentGroupTitle;
+          if (!groupsMap.has(rowGroupTitle)) groupsMap.set(rowGroupTitle, new Map());
+          groupsMap.get(rowGroupTitle).set(recordId, row);
         }
 
         for (const item of worksheet.items) {
@@ -622,7 +638,10 @@ export const syncRowsToWorksheets = async ({
             if (sortGroupRows) groupRows.sort(sortGroupRows);
             return { title, rows: groupRows };
           });
-        const grouped = buildGroupedDateSheetRows(groups, headers);
+        const keepHeaderWhenEmpty = worksheet.title === ALL_SECTIONS_TAB_TITLE && groups.length === 0;
+        const grouped = keepHeaderWhenEmpty
+          ? { rows: [headers], titleRows: [], headerRows: [0] }
+          : buildGroupedDateSheetRows(groups, headers);
 
         await writeReplacedRows({
           client,
@@ -634,7 +653,8 @@ export const syncRowsToWorksheets = async ({
           rows: grouped.rows,
           titleRows: grouped.titleRows,
           headerRows: grouped.headerRows,
-          mergeTitleRows: true,
+          freezeHeader: keepHeaderWhenEmpty,
+          mergeTitleRows: !keepHeaderWhenEmpty,
           resetStyles: true,
           forceFormat,
         });

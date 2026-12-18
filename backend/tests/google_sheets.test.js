@@ -22,6 +22,7 @@ import {
   semesterToRoman,
 } from '../src/modules/googleSheets/sheets.utils.js';
 import {
+  ensureWorksheetWithHeaders,
   replaceWorksheetContents,
   syncRowsToWorksheets,
   syncRowToWorksheets,
@@ -697,4 +698,83 @@ test('sorts semester-section tabs ascending while leaving date-by tabs newest-fi
     'V-F',
   ]);
   assert.equal(reorderedTitles.at(-1), '2026-12-18');
+});
+
+test('formats All Sections by semester banner and roll number ascending while preserving empty header row', async () => {
+  const fake = makeFakeSheets();
+  const headers = ['Request ID', 'Student Name', 'Roll Number', 'Section', 'Semester', 'Status'];
+
+  await syncRowsToWorksheets({
+    client: fake.client,
+    spreadsheetId: 'spreadsheet-all-sections-grouped',
+    headers,
+    sortGroupRows: compareRowsByRollNumber(2, [1]),
+    items: [
+      {
+        row: ['req-v-2', 'Rohan', '0105CS241200', 'CSE-B', 5, 'Approved'],
+        groupTitle: 'SEMESTER V',
+        worksheets: [{ title: ALL_SECTIONS_TAB_TITLE, index: 0, grouped: true, groupTitle: 'SEMESTER V' }],
+      },
+      {
+        row: ['req-iii-1', 'Ananya', '0105CS251010', 'CSE-A', 3, 'Approved'],
+        groupTitle: 'SEMESTER III',
+        worksheets: [{ title: ALL_SECTIONS_TAB_TITLE, index: 0, grouped: true, groupTitle: 'SEMESTER III' }],
+      },
+      {
+        row: ['req-v-1', 'Aarav', '0105CS241050', 'CSE-A', 5, 'Approved'],
+        groupTitle: 'SEMESTER V',
+        worksheets: [{ title: ALL_SECTIONS_TAB_TITLE, index: 0, grouped: true, groupTitle: 'SEMESTER V' }],
+      },
+    ],
+  });
+
+  assert.deepEqual(fake.data.get(ALL_SECTIONS_TAB_TITLE), [
+    ['SEMESTER III'],
+    headers,
+    ['req-iii-1', 'Ananya', '0105CS251010', 'CSE-A', 3, 'Approved'],
+    ['SEMESTER V'],
+    headers,
+    ['req-v-1', 'Aarav', '0105CS241050', 'CSE-A', 5, 'Approved'],
+    ['req-v-2', 'Rohan', '0105CS241200', 'CSE-B', 5, 'Approved'],
+  ]);
+
+  // ensureWorksheetWithHeaders must accept grouped All Sections tabs where row 1 is SEMESTER ...
+  const ensured = await ensureWorksheetWithHeaders({
+    client: fake.client,
+    spreadsheetId: 'spreadsheet-all-sections-grouped',
+    title: ALL_SECTIONS_TAB_TITLE,
+    headers,
+    index: 0,
+  });
+  assert.equal(ensured.createdHeader, false);
+
+  // Removing all rows from All Sections preserves the header row cleanly
+  await syncRowsToWorksheets({
+    client: fake.client,
+    spreadsheetId: 'spreadsheet-all-sections-grouped',
+    headers,
+    sortGroupRows: compareRowsByRollNumber(2, [1]),
+    items: [
+      {
+        row: ['req-v-2'],
+        remove: true,
+        worksheets: [{ title: ALL_SECTIONS_TAB_TITLE, index: 0, grouped: true, groupTitle: 'SEMESTER V' }],
+      },
+      {
+        row: ['req-iii-1'],
+        remove: true,
+        worksheets: [{ title: ALL_SECTIONS_TAB_TITLE, index: 0, grouped: true, groupTitle: 'SEMESTER III' }],
+      },
+      {
+        row: ['req-v-1'],
+        remove: true,
+        worksheets: [{ title: ALL_SECTIONS_TAB_TITLE, index: 0, grouped: true, groupTitle: 'SEMESTER V' }],
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    fake.data.get(ALL_SECTIONS_TAB_TITLE).filter((row) => row.length > 0),
+    [headers]
+  );
 });

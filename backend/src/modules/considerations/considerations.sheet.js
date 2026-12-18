@@ -157,6 +157,7 @@ const syncApprovedConsiderations = ({ forceFormat = false } = {}) => withSheetSy
     .filter(Boolean);
   const today = getTodayIST();
   const sectionRows = new Map();
+  const todayOverviewGroups = new Map();
   const dateGroups = new Map();
 
   for (const request of requests) {
@@ -167,6 +168,15 @@ const syncApprovedConsiderations = ({ forceFormat = false } = {}) => withSheetSy
       const currentRows = sectionRows.get(requestData.classTabTitle) || [];
       currentRows.push(requestData.row);
       sectionRows.set(requestData.classTabTitle, currentRows);
+
+      const overviewGroupTitle = getDateGroupTitle(requestData);
+      const overviewGroup = todayOverviewGroups.get(overviewGroupTitle) || {
+        title: overviewGroupTitle,
+        semester: requestData.classSnapshot.semester,
+        rows: [],
+      };
+      overviewGroup.rows.push(requestData.row);
+      todayOverviewGroups.set(overviewGroupTitle, overviewGroup);
     }
 
     for (const date of eventDates) {
@@ -185,7 +195,15 @@ const syncApprovedConsiderations = ({ forceFormat = false } = {}) => withSheetSy
 
   const sortRows = compareRowsByDateDescending([7, 8]);
   for (const rows of sectionRows.values()) rows.sort(sortRows);
-  const currentOverviewRows = [...sectionRows.values()].flat().sort(sortRows);
+  const overviewGroups = [...todayOverviewGroups.values()]
+    .map((group) => ({ ...group, rows: group.rows.sort(sortDateRowsByRollNumber) }));
+  const groupedOverview = overviewGroups.length > 0
+    ? buildGroupedDateSheetRows(overviewGroups, CONSIDERATION_SHEET_HEADERS)
+    : {
+        rows: [CONSIDERATION_SHEET_HEADERS],
+        titleRows: [],
+        headerRows: [0],
+      };
   const sectionTitles = new Set([
     ...existingTitles.filter(isSectionTab),
     ...sectionRows.keys(),
@@ -200,10 +218,13 @@ const syncApprovedConsiderations = ({ forceFormat = false } = {}) => withSheetSy
     spreadsheetId: considerationsSpreadsheetId,
     title: ALL_SECTIONS_TAB_TITLE,
     headers: CONSIDERATION_SHEET_HEADERS,
-    rows: [CONSIDERATION_SHEET_HEADERS, ...currentOverviewRows],
-    headerRows: [0],
+    rows: groupedOverview.rows,
+    titleRows: groupedOverview.titleRows,
+    headerRows: groupedOverview.headerRows,
     index: 0,
-    freezeHeader: true,
+    freezeHeader: overviewGroups.length === 0,
+    mergeTitleRows: overviewGroups.length > 0,
+    resetStyles: true,
     forceFormat,
   });
 
@@ -283,7 +304,12 @@ export const processConsiderationSyncBatch = async (requestIds) => {
       remove: request.status !== 'APPROVED_BY_HOD',
       groupTitle: dateGroupTitle,
       worksheets: [
-        { title: ALL_SECTIONS_TAB_TITLE, index: 0 },
+        {
+          title: ALL_SECTIONS_TAB_TITLE,
+          index: 0,
+          grouped: true,
+          groupTitle: dateGroupTitle,
+        },
         { title: requestData.classTabTitle, index: 1 },
         ...dateKeys.map((title) => ({
           title,
