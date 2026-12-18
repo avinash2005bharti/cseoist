@@ -17,6 +17,7 @@ const DEFAULT_HOSTING_ORIGIN_PATTERNS = [
   'https://*.vercel.app',
   'https://*.netlify.app',
   'https://*.onrender.com',
+  'https://*.onvoroa.com',
   'https://*.pages.dev',
   'https://*.up.railway.app',
   'https://*.fly.dev',
@@ -34,8 +35,9 @@ const wildcardToRegex = (pattern) => {
 
 export const splitOrigins = (raw) =>
   String(raw || '')
-    .split(/\s*\|\|\s*|\s*,\s*/)
-    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .replace(/^['"]+|['"]+$/g, '')
+    .split(/\s*\|\|\s*|\s*,\s*|\s*;\s*|\r?\n|\s+(?=https?:\/\/)/)
+    .map((entry) => entry.trim().replace(/^['"]+|['"]+$/g, '').replace(/\/+$/, ''))
     .filter(Boolean);
 
 /**
@@ -118,6 +120,7 @@ export const corsOptions = {
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
   exposedHeaders: ['set-cookie'],
+  optionsSuccessStatus: 204,
 };
 
 export default corsOptions;

@@ -2,11 +2,13 @@ import axios from 'axios';
 
 let currentToken = null;
 
-const stripTrailingSlashes = (url) => (url ? String(url).trim().replace(/\/+$/, '') : '');
+const stripTrailingSlashes = (url) =>
+  url ? String(url).trim().replace(/^['"]+|['"]+$/g, '').replace(/\/+$/, '') : '';
 
-const splitUrlList = (raw) =>
+export const splitUrlList = (raw) =>
   String(raw || '')
-    .split(/\s*\|\|\s*|\s*,\s*/)
+    .replace(/^['"]+|['"]+$/g, '')
+    .split(/\s*\|\|\s*|\s*,\s*|\s*;\s*|\r?\n|\s+(?=https?:\/\/)/)
     .map(stripTrailingSlashes)
     .filter(Boolean);
 
@@ -31,51 +33,80 @@ const extractOrigin = (url) => {
  * - Primary: VITE_API_URL, VITE_BACKEND_URL, VITE_SOCKET_URL
  * - Backup:  VITE_BACKUP_SERVER, VITE_BACKUP_SERVERS, VITE_BACKUP_API_URL
  */
-const configuredApiUrls = splitUrlList(import.meta.env.VITE_API_URL).map(normalizeApiBaseUrl);
-const configuredBackendUrls = splitUrlList(import.meta.env.VITE_BACKEND_URL);
-const configuredSocketUrls = splitUrlList(import.meta.env.VITE_SOCKET_URL);
+export const buildServerCandidates = (envSource = {}) => {
+  const env = envSource || {};
+  const configuredApiUrls = splitUrlList(env.VITE_API_URL).map(normalizeApiBaseUrl);
+  const configuredBackendUrls = splitUrlList(env.VITE_BACKEND_URL);
+  const configuredSocketUrls = splitUrlList(env.VITE_SOCKET_URL);
 
-const rawBackupUrls = [
-  ...splitUrlList(import.meta.env.VITE_BACKUP_SERVER),
-  ...splitUrlList(import.meta.env.VITE_BACKUP_SERVERS),
-  ...splitUrlList(import.meta.env.VITE_BACKUP_API_URL),
-].filter(Boolean);
+  const rawBackupUrls = [
+    ...splitUrlList(env.VITE_BACKUP_SERVER),
+    ...splitUrlList(env.VITE_BACKUP_SERVERS),
+    ...splitUrlList(env.VITE_BACKUP_API_URL),
+  ].filter(Boolean);
 
-const seenApiBases = new Set();
-const serverCandidates = [];
-const pushCandidate = (candidate) => {
-  if (!candidate?.apiBase || seenApiBases.has(candidate.apiBase)) return;
-  seenApiBases.add(candidate.apiBase);
-  serverCandidates.push(candidate);
+  const seenApiBases = new Set();
+  const candidates = [];
+  const pushCandidate = (candidate) => {
+    if (!candidate?.apiBase || seenApiBases.has(candidate.apiBase)) return;
+    seenApiBases.add(candidate.apiBase);
+    candidates.push(candidate);
+  };
+
+  configuredApiUrls.forEach((apiUrl, index) => {
+    pushCandidate({
+      apiBase: apiUrl,
+      backendUrl: configuredSocketUrls[index] || configuredBackendUrls[index] || extractOrigin(apiUrl),
+    });
+  });
+
+  configuredBackendUrls.forEach((backendUrl, index) => {
+    pushCandidate({
+      apiBase: normalizeApiBaseUrl(backendUrl),
+      backendUrl: configuredSocketUrls[index] || extractOrigin(backendUrl),
+    });
+  });
+
+  if (candidates.length === 0) {
+    pushCandidate({
+      apiBase: '/api/v1',
+      backendUrl: configuredSocketUrls[0] || extractOrigin('/api/v1'),
+    });
+  }
+
+  rawBackupUrls.forEach((url) => {
+    pushCandidate({
+      apiBase: normalizeApiBaseUrl(url),
+      backendUrl: extractOrigin(url),
+    });
+  });
+
+  return candidates;
 };
 
-configuredApiUrls.forEach((apiUrl, index) => {
-  pushCandidate({
-    apiBase: apiUrl,
-    backendUrl: configuredSocketUrls[index] || configuredBackendUrls[index] || extractOrigin(apiUrl),
-  });
-});
+const readStaticViteEnv = () => {
+  try {
+    return {
+      VITE_API_URL: import.meta.env.VITE_API_URL,
+      VITE_BACKEND_URL: import.meta.env.VITE_BACKEND_URL,
+      VITE_SOCKET_URL: import.meta.env.VITE_SOCKET_URL,
+      VITE_BACKUP_SERVER: import.meta.env.VITE_BACKUP_SERVER,
+      VITE_BACKUP_SERVERS: import.meta.env.VITE_BACKUP_SERVERS,
+      VITE_BACKUP_API_URL: import.meta.env.VITE_BACKUP_API_URL,
+    };
+  } catch {
+    return {};
+  }
+};
 
-configuredBackendUrls.forEach((backendUrl, index) => {
-  pushCandidate({
-    apiBase: normalizeApiBaseUrl(backendUrl),
-    backendUrl: configuredSocketUrls[index] || extractOrigin(backendUrl),
-  });
-});
+let serverCandidates = buildServerCandidates(readStaticViteEnv());
 
-if (serverCandidates.length === 0) {
-  pushCandidate({
-    apiBase: '/api/v1',
-    backendUrl: configuredSocketUrls[0] || extractOrigin('/api/v1'),
-  });
-}
-
-rawBackupUrls.forEach((url) => {
-  pushCandidate({
-    apiBase: normalizeApiBaseUrl(url),
-    backendUrl: extractOrigin(url),
-  });
-});
+export const setServerCandidates = (candidates = []) => {
+  if (Array.isArray(candidates) && candidates.length > 0) {
+    serverCandidates = candidates;
+    setActiveServer(serverCandidates[0]);
+  }
+};
 
 const apiBaseUrl = serverCandidates[0].apiBase;
 const primaryBackendUrl = serverCandidates[0].backendUrl;
@@ -83,7 +114,8 @@ const backupServerUrls = serverCandidates.slice(1).map((c) => c.backendUrl);
 const backupServerUrl = backupServerUrls[0] || undefined;
 
 const BACKEND_CACHE_KEY = 'campusflow_active_backend_url';
-const BACKEND_CACHE_TTL_MS = 2 * 60 * 1000;
+const BACKEND_CACHE_TTL_MS = 5 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 12000;
 
 const readCachedBackend = () => {
   try {
@@ -119,6 +151,7 @@ let activeBackendUrl = initialCandidate.backendUrl;
 
 export const apiClient = axios.create({
   baseURL: activeApiBaseUrl,
+  timeout: REQUEST_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -126,7 +159,10 @@ export const apiClient = axios.create({
 });
 
 const isTransportOrGatewayDown = (error) =>
-  !error?.response || [502, 503, 504].includes(error.response.status);
+  !error?.response
+  || error?.code === 'ECONNABORTED'
+  || error?.code === 'ERR_NETWORK'
+  || [502, 503, 504].includes(error.response.status);
 
 const shouldFailOver = (error) =>
   isTransportOrGatewayDown(error) ||
@@ -265,7 +301,7 @@ apiClient.interceptors.response.use(
       (isTransportOrGatewayDown(error) || isSafeToRetry(originalRequest.method))
     ) {
       const tried = (originalRequest._triedServers ||= new Set());
-      tried.add(originalRequest.baseURL || activeApiBaseUrl);
+      tried.add(normalizeApiBaseUrl(originalRequest.baseURL || activeApiBaseUrl));
 
       const nextCandidate = serverCandidates.find((c) => !tried.has(c.apiBase));
       if (nextCandidate) {
@@ -274,7 +310,7 @@ apiClient.interceptors.response.use(
           setActiveServer(nextCandidate);
           return await apiClient(originalRequest);
         } catch (failoverErr) {
-          if (failoverErr?.code === 'NETWORK_ERROR' || isTransportOrGatewayDown(failoverErr) && !failoverErr?.code) {
+          if (failoverErr?.code === 'NETWORK_ERROR' || (isTransportOrGatewayDown(failoverErr) && !failoverErr?.code)) {
             switchToPrimary();
           }
           endRequestLoading(originalRequest);
@@ -320,6 +356,7 @@ apiClient.interceptors.response.use(
           try {
             res = await axios.post(`${candidate.apiBase}/auth/refresh`, refreshBody, {
               withCredentials: true,
+              timeout: REQUEST_TIMEOUT_MS,
             });
             setActiveServer(candidate);
             break;

@@ -34,6 +34,7 @@ test('allows primary, backup, and standard PaaS frontend deployment origins with
       assert.equal(isOriginAllowed('https://cseoist-git-main.vercel.app'), true);
       assert.equal(isOriginAllowed('https://cseoist-backup.netlify.app'), true);
       assert.equal(isOriginAllowed('https://cseoist-ui.onrender.com'), true);
+      assert.equal(isOriginAllowed('https://cseoist.onvoroa.com'), true);
       assert.equal(isOriginAllowed('https://cseoist.pages.dev'), true);
       assert.equal(isOriginAllowed('https://evil-untrusted-site.example.org'), false);
     }
@@ -125,4 +126,5 @@ test('allows any origin when CORS_ALLOW_ALL is enabled and passes credentials ca
       });
     }
   );
+  assert.equal(corsOptions.optionsSuccessStatus, 204);
 });
