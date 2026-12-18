@@ -5,6 +5,7 @@ import {
   buildServerCandidates,
   ensureHealthyServer,
   getActiveBackendUrl,
+  getServerRoleLabel,
   getSocketConnectionStatus,
   setServerCandidates,
   setSocketConnectionStatus,
@@ -74,20 +75,25 @@ test('checks primary server health first and switches automatically to backup be
       'https://backup-live.onrender.com/api/v1/auth/login',
     ]);
     assert.equal(getActiveBackendUrl(), 'https://backup-live.onrender.com');
+    assert.equal(getServerRoleLabel('https://main-suspended.onrender.com'), 'Primary server');
+    assert.equal(getServerRoleLabel('https://backup-live.onrender.com'), 'Backup server');
 
     setSocketConnectionStatus({
       status: 'connected',
       backendUrl: 'https://backup-live.onrender.com',
       socketId: 'sock-123',
     });
-    assert.equal(getSocketConnectionStatus().label, 'connected (id=sock-123)');
+    assert.equal(getSocketConnectionStatus().connected, true);
+    assert.equal(getSocketConnectionStatus().label, 'true');
+    assert.equal(getSocketConnectionStatus().serverLabel, 'Backup server');
 
     setSocketConnectionStatus({
       status: 'failed',
       backendUrl: 'https://backup-live.onrender.com',
       detail: 'websocket error',
     });
-    assert.equal(getSocketConnectionStatus().label, 'failed (websocket error)');
+    assert.equal(getSocketConnectionStatus().connected, false);
+    assert.equal(getSocketConnectionStatus().label, 'false');
   } finally {
     apiClient.defaults.adapter = originalAdapter;
   }
@@ -139,20 +145,25 @@ test('apiClient fails over mid-session if primary drops after initial check', as
       'https://backup-live.onrender.com/api/v1',
     ]);
     assert.equal(getActiveBackendUrl(), 'https://backup-live.onrender.com');
+    assert.equal(getServerRoleLabel('https://main-suspended.onrender.com'), 'Primary server');
+    assert.equal(getServerRoleLabel('https://backup-live.onrender.com'), 'Backup server');
 
     setSocketConnectionStatus({
       status: 'connected',
       backendUrl: 'https://backup-live.onrender.com',
       socketId: 'sock-123',
     });
-    assert.equal(getSocketConnectionStatus().label, 'connected (id=sock-123)');
+    assert.equal(getSocketConnectionStatus().connected, true);
+    assert.equal(getSocketConnectionStatus().label, 'true');
+    assert.equal(getSocketConnectionStatus().serverLabel, 'Backup server');
 
     setSocketConnectionStatus({
       status: 'failed',
       backendUrl: 'https://backup-live.onrender.com',
       detail: 'websocket error',
     });
-    assert.equal(getSocketConnectionStatus().label, 'failed (websocket error)');
+    assert.equal(getSocketConnectionStatus().connected, false);
+    assert.equal(getSocketConnectionStatus().label, 'false');
   } finally {
     apiClient.defaults.adapter = originalAdapter;
   }

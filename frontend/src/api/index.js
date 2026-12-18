@@ -6,6 +6,7 @@ export {
   getActiveBackendUrl,
   getBackupBackendUrl,
   ensureHealthyServer,
+  getServerRoleLabel,
   setSocketConnectionStatus,
   getSocketConnectionStatus,
 } from './client.js';

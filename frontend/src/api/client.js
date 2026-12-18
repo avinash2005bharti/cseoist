@@ -278,12 +278,17 @@ export const ensureHealthyServer = async ({ force = false } = {}) => {
           setActiveServer(candidate);
           lastHealthSucceeded = true;
           lastHealthCheckAt = Date.now();
-          logFrontendBackendStatus(candidate.backendUrl, 'Health check: ok');
+          logFrontendBackendStatus(candidate.backendUrl);
           return candidate;
         }
         if (typeof window !== 'undefined') {
+          const failedLabel = getServerRoleLabel(candidate.backendUrl);
+          const nextIndex = serverCandidates.indexOf(candidate) + 1;
+          const nextLabel = nextIndex < serverCandidates.length
+            ? getServerRoleLabel(serverCandidates[nextIndex].backendUrl)
+            : '';
           console.warn(
-            `[Frontend Connection] Backend unreachable/error: ${candidate.backendUrl} | Switching to next server | Socket client: ${formatSocketClientStatus()}`
+            `[Frontend Connection] ${failedLabel} unavailable${nextLabel ? ` | Switching to ${nextLabel.toLowerCase()}` : ''} | Socket connected: ${isSocketConnected()}`
           );
         }
       }
@@ -302,6 +307,15 @@ export const getActiveBackendUrl = () => activeBackendUrl;
 export const getBackupBackendUrl = () => backupServerUrl;
 export const getBackupBackendUrls = () => backupServerUrls;
 
+export const getServerRoleLabel = (targetUrl = activeBackendUrl) => {
+  const cleanTarget = stripTrailingSlashes(targetUrl);
+  const idx = serverCandidates.findIndex(
+    (c) => c.backendUrl === cleanTarget || c.apiBase === cleanTarget || c.apiBase === normalizeApiBaseUrl(cleanTarget)
+  );
+  if (idx <= 0) return 'Primary server';
+  return serverCandidates.length > 2 ? `Backup server ${idx}` : 'Backup server';
+};
+
 const socketConnectionState = {
   status: 'disconnected',
   backendUrl: activeBackendUrl,
@@ -309,19 +323,7 @@ const socketConnectionState = {
   detail: '',
 };
 
-const formatSocketClientStatus = () => {
-  const { status, socketId, detail } = socketConnectionState;
-  if (status === 'connected') {
-    return socketId ? `connected (id=${socketId})` : 'connected';
-  }
-  if (status === 'failed') {
-    return detail ? `failed (${detail})` : 'failed';
-  }
-  if (status === 'connecting') {
-    return 'connecting';
-  }
-  return detail ? `disconnected (${detail})` : 'disconnected';
-};
+const isSocketConnected = () => socketConnectionState.status === 'connected';
 
 export const setSocketConnectionStatus = ({
   status = 'disconnected',
@@ -337,13 +339,15 @@ export const setSocketConnectionStatus = ({
 
 export const getSocketConnectionStatus = () => ({
   ...socketConnectionState,
-  label: formatSocketClientStatus(),
+  connected: isSocketConnected(),
+  serverLabel: getServerRoleLabel(socketConnectionState.backendUrl),
+  label: isSocketConnected() ? 'true' : 'false',
 });
 
-const logFrontendBackendStatus = (backendUrl, extra = '') => {
+const logFrontendBackendStatus = (backendUrl) => {
   if (typeof window === 'undefined') return;
   console.info(
-    `[Frontend Connection] Backend connected: ${backendUrl} | Socket client: ${formatSocketClientStatus()}${extra ? ` | ${extra}` : ''}`
+    `[Frontend Connection] ${getServerRoleLabel(backendUrl)} connected | Socket connected: ${isSocketConnected()}`
   );
 };
 
@@ -438,8 +442,7 @@ apiClient.interceptors.response.use(
     endRequestLoading(response?.config);
     if (!response?.config?._skipHealthGate) {
       const usedBackend = extractOrigin(response?.config?.baseURL || activeApiBaseUrl);
-      const reqPath = String(response?.config?.url || '');
-      logFrontendBackendStatus(usedBackend, `${String(response?.config?.method || 'GET').toUpperCase()} ${reqPath}`);
+      logFrontendBackendStatus(usedBackend);
     }
     return response.data; // unwraps { success, data, meta }
   },

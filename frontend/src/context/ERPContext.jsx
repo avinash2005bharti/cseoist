@@ -11,6 +11,7 @@ import {
   uploadApi,
   settingsApi,
   ensureHealthyServer,
+  getServerRoleLabel,
   setSocketConnectionStatus,
 } from '../api';
 import { switchToBackup, getBackupBackendUrls } from '../api/client.js';
@@ -275,6 +276,7 @@ export function ERPProvider({ children }) {
     let socketInstance;
 
     const connectSocket = (url) => {
+      const serverLabel = getServerRoleLabel(url);
       setSocketConnectionStatus({ status: 'connecting', backendUrl: url });
       const instance = io(url, socketOptions);
 
@@ -285,7 +287,7 @@ export function ERPProvider({ children }) {
           socketId: instance.id || null,
         });
         console.info(
-          `[Frontend Connection] Backend connected: ${url} | Socket client: connected (id=${instance.id})`
+          `[Frontend Connection] ${serverLabel} connected | Socket connected: true`
         );
       });
 
@@ -296,7 +298,7 @@ export function ERPProvider({ children }) {
           detail: reason || '',
         });
         console.info(
-          `[Frontend Connection] Backend connected: ${url} | Socket client: disconnected (${reason})`
+          `[Frontend Connection] ${serverLabel} connected | Socket connected: false`
         );
       });
 
@@ -307,7 +309,7 @@ export function ERPProvider({ children }) {
           detail: err.message || 'connect_error',
         });
         console.warn(
-          `[Frontend Connection] Backend connected: ${url} | Socket client: failed (${err.message})`
+          `[Frontend Connection] ${serverLabel} | Socket connected: false`
         );
         const nextBackupUrl = backupSocketUrls.find((candidate) => !triedSocketUrls.has(candidate));
         if (nextBackupUrl) {
