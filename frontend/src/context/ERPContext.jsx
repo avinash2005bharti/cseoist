@@ -10,6 +10,7 @@ import {
   notificationApi,
   uploadApi,
   settingsApi,
+  ensureHealthyServer,
 } from '../api';
 import { switchToBackup, getBackupBackendUrls } from '../api/client.js';
 
@@ -165,6 +166,7 @@ export function ERPProvider({ children }) {
   // Sync / Verify current user session on mount
   const checkSession = useCallback(async () => {
     try {
+      await ensureHealthyServer().catch(() => null);
       const storedToken = getAuthToken();
       const storedRefresh = localStorage.getItem('campusflow_refresh_token');
       if (!storedToken) {

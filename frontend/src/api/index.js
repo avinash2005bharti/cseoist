@@ -5,6 +5,7 @@ export {
   clearAuthToken,
   getActiveBackendUrl,
   getBackupBackendUrl,
+  ensureHealthyServer,
 } from './client.js';
 export { authApi } from './authApi.js';
 export { considerationApi } from './considerationApi.js';

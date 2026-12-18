@@ -104,6 +104,7 @@ let serverCandidates = buildServerCandidates(readStaticViteEnv());
 export const setServerCandidates = (candidates = []) => {
   if (Array.isArray(candidates) && candidates.length > 0) {
     serverCandidates = candidates;
+    resetHealthProbeCache();
     setActiveServer(serverCandidates[0]);
   }
 };
@@ -116,6 +117,21 @@ const backupServerUrl = backupServerUrls[0] || undefined;
 const BACKEND_CACHE_KEY = 'campusflow_active_backend_url';
 const BACKEND_CACHE_TTL_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 12000;
+const HEALTH_PROBE_TIMEOUT_MS = 5000;
+const HEALTH_RECHECK_COOLDOWN_MS = 15000;
+
+let activeHealthProbePromise = null;
+let lastHealthCheckAt = 0;
+let lastHealthSucceeded = false;
+
+const resetHealthProbeCache = () => {
+  activeHealthProbePromise = null;
+  lastHealthCheckAt = 0;
+  lastHealthSucceeded = false;
+  try {
+    sessionStorage.removeItem(BACKEND_CACHE_KEY);
+  } catch {}
+};
 
 const readCachedBackend = () => {
   try {
@@ -200,6 +216,82 @@ export const switchToPrimary = () => {
   setActiveServer(serverCandidates[0]);
 };
 
+const isHealthyHealthPayload = (res) => {
+  const data = res && typeof res === 'object' ? res : null;
+  if (!data) return false;
+  if (typeof data.status === 'string') {
+    return data.status.toLowerCase() === 'ok';
+  }
+  return true;
+};
+
+const probeServerHealth = async (candidate) => {
+  if (!candidate?.apiBase) return false;
+  try {
+    const res = await apiClient.get('/health', {
+      baseURL: candidate.apiBase,
+      timeout: HEALTH_PROBE_TIMEOUT_MS,
+      withCredentials: false,
+      _skipHealthGate: true,
+      _skipFailover: true,
+      _skipGlobalLoader: true,
+      headers: {
+        'Content-Type': undefined,
+      },
+    });
+    return isHealthyHealthPayload(res);
+  } catch {
+    return false;
+  }
+};
+
+export const ensureHealthyServer = async ({ force = false } = {}) => {
+  if (serverCandidates.length <= 1) {
+    return serverCandidates[0] || null;
+  }
+
+  const cached = !force ? readCachedBackend() : null;
+  if (cached) {
+    setActiveServer(cached);
+    lastHealthSucceeded = true;
+    lastHealthCheckAt = Date.now();
+    return cached;
+  }
+
+  if (!force && lastHealthCheckAt > 0) {
+    const age = Date.now() - lastHealthCheckAt;
+    const ttl = lastHealthSucceeded ? BACKEND_CACHE_TTL_MS : HEALTH_RECHECK_COOLDOWN_MS;
+    if (age < ttl) {
+      return serverCandidates.find((c) => c.apiBase === activeApiBaseUrl) || serverCandidates[0];
+    }
+  }
+
+  if (activeHealthProbePromise && !force) {
+    return activeHealthProbePromise;
+  }
+
+  activeHealthProbePromise = (async () => {
+    try {
+      for (const candidate of serverCandidates) {
+        const ok = await probeServerHealth(candidate);
+        if (ok) {
+          setActiveServer(candidate);
+          lastHealthSucceeded = true;
+          lastHealthCheckAt = Date.now();
+          return candidate;
+        }
+      }
+      lastHealthSucceeded = false;
+      lastHealthCheckAt = Date.now();
+      return serverCandidates.find((c) => c.apiBase === activeApiBaseUrl) || serverCandidates[0];
+    } finally {
+      activeHealthProbePromise = null;
+    }
+  })();
+
+  return activeHealthProbePromise;
+};
+
 export const getActiveBackendUrl = () => activeBackendUrl;
 export const getBackupBackendUrl = () => backupServerUrl;
 export const getBackupBackendUrls = () => backupServerUrls;
@@ -255,12 +347,16 @@ const endRequestLoading = (config) => {
   }
 };
 
-// Request interceptor to attach JWT and track active loading state
+// Request interceptor: probe primary/backup health first, attach JWT and track loading state
 apiClient.interceptors.request.use(
-  (config) => {
+  async (config) => {
+    if (serverCandidates.length > 1 && !config._skipHealthGate) {
+      await ensureHealthyServer();
+      config.baseURL = activeApiBaseUrl;
+    }
     beginRequestLoading(config);
     const token = getAuthToken();
-    if (token) {
+    if (token && !config._skipHealthGate) {
       config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
@@ -296,6 +392,7 @@ apiClient.interceptors.response.use(
 
     if (
       originalRequest &&
+      !originalRequest._skipFailover &&
       serverCandidates.length > 1 &&
       shouldFailOver(error) &&
       (isTransportOrGatewayDown(error) || isSafeToRetry(originalRequest.method))
@@ -308,10 +405,13 @@ apiClient.interceptors.response.use(
         try {
           originalRequest.baseURL = nextCandidate.apiBase;
           setActiveServer(nextCandidate);
+          lastHealthSucceeded = true;
+          lastHealthCheckAt = Date.now();
           return await apiClient(originalRequest);
         } catch (failoverErr) {
           if (failoverErr?.code === 'NETWORK_ERROR' || (isTransportOrGatewayDown(failoverErr) && !failoverErr?.code)) {
-            switchToPrimary();
+            lastHealthSucceeded = false;
+            lastHealthCheckAt = 0;
           }
           endRequestLoading(originalRequest);
           return Promise.reject(failoverErr);
