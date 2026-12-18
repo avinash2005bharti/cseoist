@@ -23,9 +23,22 @@ export const setAcademicYear = asyncHandler(async (req, res) => {
   return sendSuccess(res, result);
 });
 
+export const getMaintenanceMode = asyncHandler(async (req, res) => {
+  const result = await settingsService.getMaintenanceModeSetting();
+  return sendSuccess(res, result);
+});
+
+export const setMaintenanceMode = asyncHandler(async (req, res) => {
+  const { enabled, message } = req.body;
+  const result = await settingsService.setMaintenanceModeSetting(req.user, enabled, message);
+  return sendSuccess(res, result);
+});
+
 export default {
   getAcademicYear,
   setAcademicYear,
   getConsiderationWindow,
   setConsiderationWindow,
+  getMaintenanceMode,
+  setMaintenanceMode,
 };

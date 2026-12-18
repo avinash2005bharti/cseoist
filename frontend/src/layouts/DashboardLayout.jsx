@@ -4,6 +4,7 @@ import { useERP } from '../context/ERPContext.jsx';
 import Header from '../components/Header.jsx';
 import Sidebar from '../components/Sidebar.jsx';
 import NotificationToast from '../components/NotificationToast.jsx';
+import MaintenanceView from '../components/common/MaintenanceView.jsx';
 import {
   Home,
   FileText,
@@ -41,10 +42,22 @@ export default function DashboardLayout() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const { activeModal, modalData, closeModal, previewFile, currentRole, currentUser } = useERP();
+  const {
+    activeModal,
+    modalData,
+    closeModal,
+    previewFile,
+    currentRole,
+    currentUser,
+    maintenanceMode,
+    refreshMaintenanceMode,
+    logout,
+  } = useERP();
   const location = useLocation();
 
   const roleStr = (currentUser?.role || currentRole || '').toLowerCase();
+  const isAdminAccount = (currentUser?.role || '').toUpperCase() === 'ADMIN';
+  const isUnderMaintenance = Boolean(maintenanceMode?.enabled) && !isAdminAccount;
   const isFaculty = roleStr === 'teacher' || roleStr === 'hod';
   const isTg = roleStr === 'tg' || location.pathname.startsWith('/tg');
   const isTeacher = roleStr === 'teacher' || location.pathname.startsWith('/teacher');
@@ -63,22 +76,30 @@ export default function DashboardLayout() {
   return (
     <div className={`app-container ${isStudent ? 'student-portal-mode' : ''} ${isTg ? 'tg-portal-mode' : ''} ${isTeacher ? 'teacher-portal-mode' : ''} ${isHod ? 'hod-portal-mode' : ''}`}>
       {/* Navigation Sidebar */}
-      <Sidebar isOpen={isSidebarOpen} onClose={handleCloseSidebar} />
+      {!isUnderMaintenance && <Sidebar isOpen={isSidebarOpen} onClose={handleCloseSidebar} />}
 
       {/* Main Content Area */}
-      <div className={`main-content ${isSidebarOpen ? 'sidebar-open' : 'sidebar-closed'}`}>
+      <div className={`main-content ${isUnderMaintenance ? 'sidebar-closed' : (isSidebarOpen ? 'sidebar-open' : 'sidebar-closed')}`}>
         <Header
           isSidebarOpen={isSidebarOpen}
           onToggleSidebar={handleToggleSidebar}
         />
 
         <main className={`content-container ${isHodDashboard ? 'hod-content-container max-w-7xl mx-auto w-full p-4 sm:p-8' : isTg ? 'tg-content-container max-w-7xl mx-auto w-full p-4 sm:p-8' : isStudent ? 'student-content-container p-4 sm:p-6 lg:p-8 w-full' : 'p-4 sm:p-6 lg:p-8 w-full min-w-0'} pb-24 sm:pb-8`}>
-          <Outlet />
+          {isUnderMaintenance ? (
+            <MaintenanceView
+              maintenanceMode={maintenanceMode}
+              onRefresh={refreshMaintenanceMode}
+              onLogout={logout}
+            />
+          ) : (
+            <Outlet />
+          )}
         </main>
       </div>
 
       {/* Student Mobile Bottom Navigation (Screen 4) */}
-      {isStudent && (
+      {isStudent && !isUnderMaintenance && (
         <nav
           className="mobile-bottom-nav student-mobile-nav sm:hidden"
           aria-label="Student Mobile Navigation"
@@ -127,7 +148,7 @@ export default function DashboardLayout() {
       )}
 
       {/* TG Mobile Bottom Navigation (Screen 6) */}
-      {isTg && (
+      {isTg && !isUnderMaintenance && (
         <nav
           className="mobile-bottom-nav tg-mobile-nav bg-card border-t border-border flex fixed bottom-0 inset-x-0 px-2 justify-around items-center min-h-16 z-30 sm:hidden"
           aria-label="Tutor Guardian Mobile Navigation"
@@ -169,7 +190,7 @@ export default function DashboardLayout() {
       )}
 
       {/* HOD Mobile Bottom Navigation */}
-      {isHod && (
+      {isHod && !isUnderMaintenance && (
         <nav
           className="mobile-bottom-nav hod-mobile-nav"
           aria-label="HOD Mobile Navigation"

@@ -2,67 +2,240 @@ import axios from 'axios';
 
 let currentToken = null;
 
-const apiBaseUrl =
-  import.meta.env.VITE_API_URL ||
-  (import.meta.env.VITE_BACKEND_URL
-    ? `${import.meta.env.VITE_BACKEND_URL.replace(/\/+$/, '')}/api/v1`
-    : '/api/v1');
+const stripTrailingSlashes = (url) => (url ? String(url).trim().replace(/\/+$/, '') : '');
 
-const backupServerUrl = import.meta.env.VITE_BACKUP_SERVER?.replace(/\/+$/, '');
-const backupApiBaseUrl = backupServerUrl
-  ? `${backupServerUrl}/api/v1`
-  : null;
-let activeApiBaseUrl = apiBaseUrl;
-const primaryBackendUrl =
-  import.meta.env.VITE_SOCKET_URL ||
-  import.meta.env.VITE_BACKEND_URL ||
-  new URL(apiBaseUrl, window.location.origin).origin;
-let activeBackendUrl = primaryBackendUrl;
+const splitUrlList = (raw) =>
+  String(raw || '')
+    .split(/\s*\|\|\s*|\s*,\s*/)
+    .map(stripTrailingSlashes)
+    .filter(Boolean);
+
+const normalizeApiBaseUrl = (url) => {
+  const clean = stripTrailingSlashes(url);
+  if (!clean) return '';
+  return /\/api\/v1$/i.test(clean) ? clean : `${clean}/api/v1`;
+};
+
+const extractOrigin = (url) => {
+  const clean = stripTrailingSlashes(url);
+  if (!clean) return '';
+  try {
+    return new URL(clean, typeof window !== 'undefined' ? window.location.origin : 'http://localhost').origin;
+  } catch {
+    return clean.replace(/\/api\/v1$/i, '');
+  }
+};
+
+/**
+ * Accepted frontend .env keys (all support multiple URLs separated by "||" or ","):
+ * - Primary: VITE_API_URL, VITE_BACKEND_URL, VITE_SOCKET_URL
+ * - Backup:  VITE_BACKUP_SERVER, VITE_BACKUP_SERVERS, VITE_BACKUP_API_URL
+ */
+const configuredApiUrls = splitUrlList(import.meta.env.VITE_API_URL).map(normalizeApiBaseUrl);
+const configuredBackendUrls = splitUrlList(import.meta.env.VITE_BACKEND_URL);
+const configuredSocketUrls = splitUrlList(import.meta.env.VITE_SOCKET_URL);
+
+const rawBackupUrls = [
+  ...splitUrlList(import.meta.env.VITE_BACKUP_SERVER),
+  ...splitUrlList(import.meta.env.VITE_BACKUP_SERVERS),
+  ...splitUrlList(import.meta.env.VITE_BACKUP_API_URL),
+].filter(Boolean);
+
+const seenApiBases = new Set();
+const serverCandidates = [];
+const pushCandidate = (candidate) => {
+  if (!candidate?.apiBase || seenApiBases.has(candidate.apiBase)) return;
+  seenApiBases.add(candidate.apiBase);
+  serverCandidates.push(candidate);
+};
+
+configuredApiUrls.forEach((apiUrl, index) => {
+  pushCandidate({
+    apiBase: apiUrl,
+    backendUrl: configuredSocketUrls[index] || configuredBackendUrls[index] || extractOrigin(apiUrl),
+  });
+});
+
+configuredBackendUrls.forEach((backendUrl, index) => {
+  pushCandidate({
+    apiBase: normalizeApiBaseUrl(backendUrl),
+    backendUrl: configuredSocketUrls[index] || extractOrigin(backendUrl),
+  });
+});
+
+if (serverCandidates.length === 0) {
+  pushCandidate({
+    apiBase: '/api/v1',
+    backendUrl: configuredSocketUrls[0] || extractOrigin('/api/v1'),
+  });
+}
+
+rawBackupUrls.forEach((url) => {
+  pushCandidate({
+    apiBase: normalizeApiBaseUrl(url),
+    backendUrl: extractOrigin(url),
+  });
+});
+
+const apiBaseUrl = serverCandidates[0].apiBase;
+const primaryBackendUrl = serverCandidates[0].backendUrl;
+const backupServerUrls = serverCandidates.slice(1).map((c) => c.backendUrl);
+const backupServerUrl = backupServerUrls[0] || undefined;
+
+const BACKEND_CACHE_KEY = 'campusflow_active_backend_url';
+const BACKEND_CACHE_TTL_MS = 2 * 60 * 1000;
+
+const readCachedBackend = () => {
+  try {
+    const raw = sessionStorage.getItem(BACKEND_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.apiBase || !parsed?.at || Date.now() - parsed.at > BACKEND_CACHE_TTL_MS) {
+      sessionStorage.removeItem(BACKEND_CACHE_KEY);
+      return null;
+    }
+    return serverCandidates.find((c) => c.apiBase === parsed.apiBase) || null;
+  } catch {
+    return null;
+  }
+};
+
+const writeCachedBackend = (candidate) => {
+  try {
+    if (!candidate || candidate.apiBase === apiBaseUrl) {
+      sessionStorage.removeItem(BACKEND_CACHE_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      BACKEND_CACHE_KEY,
+      JSON.stringify({ apiBase: candidate.apiBase, at: Date.now() })
+    );
+  } catch {}
+};
+
+const initialCandidate = readCachedBackend() || serverCandidates[0];
+let activeApiBaseUrl = initialCandidate.apiBase;
+let activeBackendUrl = initialCandidate.backendUrl;
 
 export const apiClient = axios.create({
-  baseURL: apiBaseUrl,
+  baseURL: activeApiBaseUrl,
   headers: {
     'Content-Type': 'application/json',
   },
   withCredentials: true, // sends httpOnly refresh cookie
 });
 
+const isTransportOrGatewayDown = (error) =>
+  !error?.response || [502, 503, 504].includes(error.response.status);
+
 const shouldFailOver = (error) =>
-  !error.response ||
-  error.response.status === 402 ||
-  error.response.status === 429 ||
-  error.response.status >= 500;
+  isTransportOrGatewayDown(error) ||
+  error.response?.status === 402 ||
+  error.response?.status === 429 ||
+  error.response?.status >= 500;
 
 const isSafeToRetry = (method) =>
   ['get', 'head', 'options'].includes((method || 'get').toLowerCase());
 
-const switchToBackup = () => {
-  activeApiBaseUrl = backupApiBaseUrl;
-  activeBackendUrl = backupServerUrl;
-  apiClient.defaults.baseURL = backupApiBaseUrl;
+const setActiveServer = (candidate) => {
+  if (!candidate) return;
+  const changed = activeApiBaseUrl !== candidate.apiBase || activeBackendUrl !== candidate.backendUrl;
+  activeApiBaseUrl = candidate.apiBase;
+  activeBackendUrl = candidate.backendUrl;
+  apiClient.defaults.baseURL = candidate.apiBase;
+  writeCachedBackend(candidate);
+  if (changed && typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('campusflow_backend_changed', {
+        detail: { apiBaseUrl: activeApiBaseUrl, backendUrl: activeBackendUrl },
+      })
+    );
+  }
 };
 
-const switchToPrimary = () => {
-  activeApiBaseUrl = apiBaseUrl;
-  activeBackendUrl = primaryBackendUrl;
-  apiClient.defaults.baseURL = apiBaseUrl;
+export const switchToBackup = (targetUrl) => {
+  const target = targetUrl
+    ? serverCandidates.find((c) => c.backendUrl === stripTrailingSlashes(targetUrl) || c.apiBase === normalizeApiBaseUrl(targetUrl))
+    : serverCandidates[1];
+  if (target) setActiveServer(target);
 };
+
+export const switchToPrimary = () => {
+  setActiveServer(serverCandidates[0]);
+};
+
 export const getActiveBackendUrl = () => activeBackendUrl;
 export const getBackupBackendUrl = () => backupServerUrl;
+export const getBackupBackendUrls = () => backupServerUrls;
 
-// Request interceptor to attach JWT
+export const LOADING_EVENT_NAME = 'campusflow_loading_change';
+const activeLoadingTokens = new Set();
+
+const emitLoadingState = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(LOADING_EVENT_NAME, {
+        detail: {
+          loading: activeLoadingTokens.size > 0,
+          count: activeLoadingTokens.size,
+        },
+      })
+    );
+  }
+};
+
+export const getActiveLoadingCount = () => activeLoadingTokens.size;
+
+export const subscribeLoadingState = (listener) => {
+  if (typeof window === 'undefined' || typeof listener !== 'function') {
+    return () => {};
+  }
+  const handler = (event) => listener(event.detail);
+  window.addEventListener(LOADING_EVENT_NAME, handler);
+  return () => window.removeEventListener(LOADING_EVENT_NAME, handler);
+};
+
+const shouldTrackLoading = (config) => {
+  if (!config || config._skipGlobalLoader) return false;
+  const url = String(config.url || '');
+  if (url.includes('/health') || url.includes('/notifications')) return false;
+  return true;
+};
+
+const beginRequestLoading = (config) => {
+  if (!shouldTrackLoading(config) || config._loadingToken) return;
+  const token = Symbol('api_loading');
+  config._loadingToken = token;
+  activeLoadingTokens.add(token);
+  emitLoadingState();
+};
+
+const endRequestLoading = (config) => {
+  const token = config?._loadingToken;
+  if (!token) return;
+  delete config._loadingToken;
+  if (activeLoadingTokens.delete(token)) {
+    emitLoadingState();
+  }
+};
+
+// Request interceptor to attach JWT and track active loading state
 apiClient.interceptors.request.use(
   (config) => {
+    beginRequestLoading(config);
     const token = getAuthToken();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
   },
-  (error) => Promise.reject(error)
+  (error) => {
+    endRequestLoading(error?.config);
+    return Promise.reject(error);
+  }
 );
 
-// Response interceptor for automatic token refresh
+// Response interceptor for automatic failover and token refresh
 let isRefreshing = false;
 let failedQueue = [];
 
@@ -78,39 +251,41 @@ const processQueue = (error, token = null) => {
 };
 
 apiClient.interceptors.response.use(
-  (response) => response.data, // unwraps { success, data, meta }
+  (response) => {
+    endRequestLoading(response?.config);
+    return response.data; // unwraps { success, data, meta }
+  },
   async (error) => {
     const originalRequest = error.config;
 
     if (
-      backupApiBaseUrl &&
-      backupApiBaseUrl !== apiBaseUrl &&
-      originalRequest?.baseURL === apiBaseUrl &&
-      !originalRequest._failoverAttempted &&
-      shouldFailOver(error)
+      originalRequest &&
+      serverCandidates.length > 1 &&
+      shouldFailOver(error) &&
+      (isTransportOrGatewayDown(error) || isSafeToRetry(originalRequest.method))
     ) {
-      if (isSafeToRetry(originalRequest.method)) {
+      const tried = (originalRequest._triedServers ||= new Set());
+      tried.add(originalRequest.baseURL || activeApiBaseUrl);
+
+      const nextCandidate = serverCandidates.find((c) => !tried.has(c.apiBase));
+      if (nextCandidate) {
         try {
-          originalRequest._failoverAttempted = true;
-          originalRequest.baseURL = backupApiBaseUrl;
-          switchToBackup();
+          originalRequest.baseURL = nextCandidate.apiBase;
+          setActiveServer(nextCandidate);
           return await apiClient(originalRequest);
-        } catch (backupError) {
-          if (!backupError?.response && backupError?.code === 'NETWORK_ERROR') {
+        } catch (failoverErr) {
+          if (failoverErr?.code === 'NETWORK_ERROR' || isTransportOrGatewayDown(failoverErr) && !failoverErr?.code) {
             switchToPrimary();
-            return Promise.reject(error.response?.data?.error || backupError);
           }
-          return Promise.reject(backupError);
+          endRequestLoading(originalRequest);
+          return Promise.reject(failoverErr);
         }
       }
     }
 
-    if (originalRequest?.baseURL === backupApiBaseUrl && !error.response) {
-      switchToPrimary();
-    }
-
     if (error.response?.status === 401 && !originalRequest._retry) {
       if (originalRequest.url.includes('/auth/login') || originalRequest.url.includes('/auth/refresh')) {
+        endRequestLoading(originalRequest);
         return Promise.reject(error.response?.data?.error || error);
       }
 
@@ -122,20 +297,41 @@ apiClient.interceptors.response.use(
             originalRequest.headers.Authorization = `Bearer ${token}`;
             return apiClient(originalRequest);
           })
-          .catch((err) => Promise.reject(err));
+          .catch((err) => {
+            endRequestLoading(originalRequest);
+            return Promise.reject(err);
+          });
       }
 
       originalRequest._retry = true;
       isRefreshing = true;
 
       try {
-        const refreshUrl = `${activeApiBaseUrl.replace(/\/+$/, '')}/auth/refresh`;
         const storedRefresh = localStorage.getItem('campusflow_refresh_token');
-        const res = await axios.post(
-          refreshUrl,
-          storedRefresh ? { refreshToken: storedRefresh } : {},
-          { withCredentials: true }
-        );
+        const refreshBody = storedRefresh ? { refreshToken: storedRefresh } : {};
+        const orderedCandidates = [
+          serverCandidates.find((c) => c.apiBase === activeApiBaseUrl) || serverCandidates[0],
+          ...serverCandidates.filter((c) => c.apiBase !== activeApiBaseUrl),
+        ];
+
+        let res = null;
+        let lastRefreshErr = null;
+        for (const candidate of orderedCandidates) {
+          try {
+            res = await axios.post(`${candidate.apiBase}/auth/refresh`, refreshBody, {
+              withCredentials: true,
+            });
+            setActiveServer(candidate);
+            break;
+          } catch (candidateErr) {
+            lastRefreshErr = candidateErr;
+            if (!isTransportOrGatewayDown(candidateErr)) {
+              throw candidateErr;
+            }
+          }
+        }
+        if (!res) throw lastRefreshErr;
+
         const newToken = res.data?.data?.accessToken;
         const newRefreshToken = res.data?.data?.refreshToken;
         if (newRefreshToken) {
@@ -147,16 +343,19 @@ apiClient.interceptors.response.use(
           originalRequest.headers.Authorization = `Bearer ${newToken}`;
           return apiClient(originalRequest);
         }
+        endRequestLoading(originalRequest);
       } catch (refreshErr) {
         processQueue(refreshErr, null);
         clearAuthToken();
         window.dispatchEvent(new CustomEvent('campusflow_auth_expired'));
+        endRequestLoading(originalRequest);
         return Promise.reject(refreshErr);
       } finally {
         isRefreshing = false;
       }
     }
 
+    endRequestLoading(originalRequest);
     const errorPayload = error.response?.data?.error || {
       message: error.message || 'Network request failed',
       code: 'NETWORK_ERROR',

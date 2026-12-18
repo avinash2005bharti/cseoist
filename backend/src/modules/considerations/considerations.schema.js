@@ -7,6 +7,11 @@ const attachmentSchema = z.object({
   name: z.string().min(1),
   mimeType: z.string().min(1),
   size: z.number().positive(),
+  storageProvider: z.string().optional(),
+  backupProvider: z.string().optional(),
+  backupFileId: z.string().optional(),
+  backupFilePath: z.string().optional(),
+  backupUrl: z.string().optional(),
   uploadedAt: z.coerce.date().optional(),
 }).passthrough();
 

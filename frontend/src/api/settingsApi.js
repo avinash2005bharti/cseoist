@@ -16,6 +16,14 @@ export const settingsApi = {
   setConsiderationWindow: async (enabled) => {
     return apiClient.patch('/settings/consideration-window', { enabled });
   },
+
+  getMaintenanceMode: async () => {
+    return apiClient.get('/settings/maintenance-mode');
+  },
+
+  setMaintenanceMode: async (enabled, message = '') => {
+    return apiClient.patch('/settings/maintenance-mode', { enabled, message });
+  },
 };
 
 export default settingsApi;

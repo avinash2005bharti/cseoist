@@ -85,12 +85,12 @@ export default function HodSections() {
             </div>
           </div>
           <p className="text-xs sm:text-sm text-slate-500 font-medium m-0 mt-1">
-            Promote or demote class sections across semesters. All enrolled students and active Tutor Guardian assignments synchronize automatically.
+            Promote or demote an entire semester at once (all sections A–F together). Static sections stay equal across odd & even semesters while students cut-and-paste to the target semester.
           </p>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
           <button
             type="button"
             onClick={fetchSections}
@@ -99,6 +99,21 @@ export default function HodSections() {
           >
             <RefreshCw size={15} className={loading ? 'animate-spin text-blue-600' : 'text-slate-500'} />
             <span>Refresh</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setMoveModalData({
+                semester: semesterFilter !== 'ALL' ? Number(semesterFilter) : 5,
+                departmentId: sections[0]?.department?._id || sections[0]?.department || null,
+                direction: 'next',
+              })
+            }
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs sm:text-sm font-bold shadow-xs transition-colors flex items-center gap-2 cursor-pointer min-h-[42px]"
+          >
+            <TrendingUp size={16} />
+            <span>Promote / Demote Semester</span>
           </button>
 
           <button
@@ -308,13 +323,13 @@ export default function HodSections() {
                   <button
                     type="button"
                     disabled={currentSem <= 1}
-                    onClick={() => setMoveModalData({ section: sec, direction: 'prev' })}
+                    onClick={() => setMoveModalData({ section: sec, semester: currentSem, direction: 'prev' })}
                     className={`py-2 px-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1 transition-all ${
                       currentSem <= 1
                         ? 'bg-slate-100 text-slate-300 border-slate-200 cursor-not-allowed'
                         : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300 cursor-pointer shadow-2xs hover:border-slate-400'
                     }`}
-                    title={currentSem <= 1 ? 'Minimum semester reached' : `Demote section to Semester ${currentSem - 1}`}
+                    title={currentSem <= 1 ? 'Minimum semester reached' : `Demote entire Semester ${currentSem} to Semester ${currentSem - 1}`}
                   >
                     <ArrowLeft size={13} className={currentSem <= 1 ? 'text-slate-300' : 'text-slate-600'} />
                     <span>Sem {currentSem - 1}</span>
@@ -323,13 +338,13 @@ export default function HodSections() {
                   <button
                     type="button"
                     disabled={currentSem >= 8}
-                    onClick={() => setMoveModalData({ section: sec, direction: 'next' })}
+                    onClick={() => setMoveModalData({ section: sec, semester: currentSem, direction: 'next' })}
                     className={`py-2 px-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1 transition-all ${
                       currentSem >= 8
                         ? 'bg-slate-100 text-slate-300 border-slate-200 cursor-not-allowed'
                         : 'bg-blue-600 hover:bg-blue-700 text-white border-blue-700 cursor-pointer shadow-xs'
                     }`}
-                    title={currentSem >= 8 ? 'Maximum semester reached' : `Promote section to Semester ${currentSem + 1}`}
+                    title={currentSem >= 8 ? 'Maximum semester reached' : `Promote entire Semester ${currentSem} to Semester ${currentSem + 1}`}
                   >
                     <span>Sem {currentSem + 1}</span>
                     <ArrowRight size={13} className={currentSem >= 8 ? 'text-slate-300' : 'text-white'} />
@@ -345,6 +360,8 @@ export default function HodSections() {
       {moveModalData && (
         <MoveSemesterModal
           section={moveModalData.section}
+          semester={moveModalData.semester}
+          departmentId={moveModalData.departmentId}
           direction={moveModalData.direction}
           onClose={() => setMoveModalData(null)}
           onSuccess={(result) => {

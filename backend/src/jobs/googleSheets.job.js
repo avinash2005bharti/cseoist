@@ -1,6 +1,7 @@
 import cron from 'node-cron';
-import { considerationsSpreadsheetId } from '../config/googleSheets.js';
+import { sheets, considerationsSpreadsheetId, leavesSpreadsheetId } from '../config/googleSheets.js';
 import { enqueueSheetsSync } from '../modules/googleSheets/syncService.js';
+import { reorderSpreadsheetTabs } from '../modules/googleSheets/worksheetSync.js';
 
 let refreshTask = null;
 
@@ -26,6 +27,16 @@ export const initGoogleSheetsRefreshJob = () => {
     },
     { timezone: 'Asia/Kolkata' }
   );
+
+  // Ensure existing live worksheet tabs are sorted immediately on server startup
+  void Promise.all(
+    [considerationsSpreadsheetId, leavesSpreadsheetId]
+      .filter(Boolean)
+      .map((spreadsheetId) => reorderSpreadsheetTabs({ client: sheets, spreadsheetId }))
+  ).catch((error) => {
+    console.warn('[Google Sheets] Startup tab sort notice:', error.message);
+  });
+
   console.log('Google Sheets daily section-tab refresh scheduled for 12:01 AM IST.');
   return refreshTask;
 };

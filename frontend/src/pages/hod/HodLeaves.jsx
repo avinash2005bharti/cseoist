@@ -9,6 +9,7 @@ import {
   EmptyState,
   Badge,
   PaginationControls,
+  InlineLoadingLogo,
 } from '../../components/common';
 import {
   Calendar,
@@ -652,9 +653,10 @@ export default function HodLeaves() {
           </div>
         )}
         {loading ? (
-          <div className="p-12 text-center text-xs text-slate-400 bg-white rounded-2xl border border-slate-200">
-            Loading leave applications...
-          </div>
+          <InlineLoadingLogo
+            label="Loading leave applications..."
+            className="bg-white rounded-2xl border border-slate-200"
+          />
         ) : sortedItems.length === 0 ? (
           <EmptyState
             title="No Leave Applications Found"

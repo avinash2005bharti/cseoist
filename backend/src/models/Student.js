@@ -42,6 +42,11 @@ const studentSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    academicYear: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     semester: {
       type: Number,
       min: 1,

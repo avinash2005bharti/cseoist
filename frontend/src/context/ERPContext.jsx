@@ -9,7 +9,9 @@ import {
   clearAuthToken,
   notificationApi,
   uploadApi,
+  settingsApi,
 } from '../api';
+import { switchToBackup, getBackupBackendUrls } from '../api/client.js';
 
 // Singleton Context instance preserved across Vite HMR reloads to prevent provider desync
 const ERPContext =
@@ -40,6 +42,24 @@ export function ERPProvider({ children }) {
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
   const [toasts, setToasts] = useState([]);
   const [socket, setSocket] = useState(null);
+  const [activeSocketBackendUrl, setActiveSocketBackendUrl] = useState(() => getActiveBackendUrl());
+  const [maintenanceMode, setMaintenanceMode] = useState({
+    enabled: false,
+    message:
+      'CampusFlow Lite is currently undergoing scheduled maintenance. Please check back shortly once the administrator restores access.',
+    updatedAt: null,
+  });
+
+  useEffect(() => {
+    const handleBackendSwitch = (event) => {
+      const nextUrl = event?.detail?.backendUrl || getActiveBackendUrl();
+      if (nextUrl) {
+        setActiveSocketBackendUrl((prev) => (prev === nextUrl ? prev : nextUrl));
+      }
+    };
+    window.addEventListener('campusflow_backend_changed', handleBackendSwitch);
+    return () => window.removeEventListener('campusflow_backend_changed', handleBackendSwitch);
+  }, []);
 
   // Global Modal & File Preview state
   const [activeModal, setActiveModal] = useState(null);
@@ -155,6 +175,11 @@ export function ERPProvider({ children }) {
       setCurrentUser(user);
       setIsAuthenticated(true);
 
+      const maintRes = await settingsApi.getMaintenanceMode().catch(() => null);
+      if (maintRes?.data && typeof maintRes.data.enabled === 'boolean') {
+        setMaintenanceMode(maintRes.data);
+      }
+
       const roleStr = user.role?.toLowerCase() || 'student';
       // If user is a teacher who is also TG, role can be tg or teacher
       const isFaculty = user.role === 'TEACHER' || user.role === 'HOD';
@@ -191,11 +216,36 @@ export function ERPProvider({ children }) {
     }
   }, [isAuthenticated, currentRole, currentUser]);
 
+  const refreshMaintenanceMode = useCallback(async () => {
+    if (!isAuthenticated) return null;
+    try {
+      const res = await settingsApi.getMaintenanceMode();
+      if (res?.data && typeof res.data.enabled === 'boolean') {
+        setMaintenanceMode(res.data);
+        return res.data;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }, [isAuthenticated]);
+
   useEffect(() => {
     if (isAuthenticated) {
       refreshNotifications();
+      refreshMaintenanceMode();
     }
-  }, [isAuthenticated, refreshNotifications]);
+  }, [isAuthenticated, refreshNotifications, refreshMaintenanceMode]);
+
+  useEffect(() => {
+    const handleMaintenanceEvent = (event) => {
+      if (event?.detail && typeof event.detail.enabled === 'boolean') {
+        setMaintenanceMode(event.detail);
+      }
+    };
+    window.addEventListener('campusflow_maintenance_changed', handleMaintenanceEvent);
+    return () => window.removeEventListener('campusflow_maintenance_changed', handleMaintenanceEvent);
+  }, []);
 
   // Real-Time Socket.IO connection
   useEffect(() => {
@@ -212,19 +262,21 @@ export function ERPProvider({ children }) {
       transports: ['polling', 'websocket'],
       reconnectionAttempts: 5,
     };
-    const primarySocketUrl = getActiveBackendUrl();
-    const backupSocketUrl = getBackupBackendUrl();
-    let hasFailedOver = false;
+    const primarySocketUrl = activeSocketBackendUrl || getActiveBackendUrl();
+    const backupSocketUrls = getBackupBackendUrls();
+    const triedSocketUrls = new Set([primarySocketUrl]);
     let socketInstance;
 
     const connectSocket = (url) => {
       const instance = io(url, socketOptions);
 
       instance.on('connect_error', (err) => {
-        if (!hasFailedOver && backupSocketUrl && url !== backupSocketUrl) {
-          hasFailedOver = true;
+        const nextBackupUrl = backupSocketUrls.find((candidate) => !triedSocketUrls.has(candidate));
+        if (nextBackupUrl) {
+          triedSocketUrls.add(nextBackupUrl);
           instance.disconnect();
-          socketInstance = connectSocket(backupSocketUrl);
+          switchToBackup(nextBackupUrl);
+          socketInstance = connectSocket(nextBackupUrl);
           setSocket(socketInstance);
           return;
         }
@@ -261,6 +313,12 @@ export function ERPProvider({ children }) {
         window.dispatchEvent(new CustomEvent('campusflow_queue_changed'));
       });
 
+      instance.on('maintenance_mode_changed', (payload) => {
+        if (payload && typeof payload.enabled === 'boolean') {
+          setMaintenanceMode(payload);
+        }
+      });
+
       return instance;
     };
 
@@ -271,7 +329,7 @@ export function ERPProvider({ children }) {
     return () => {
       socketInstance.disconnect();
     };
-  }, [isAuthenticated, addToast, refreshNotifications]);
+  }, [isAuthenticated, activeSocketBackendUrl, addToast, refreshNotifications]);
 
   // System Notification Helper (Native Service Worker + Desktop Notification fallback)
   const showSystemNotification = useCallback(async (title, options = {}) => {
@@ -589,6 +647,9 @@ export function ERPProvider({ children }) {
         currentRole,
         isAuthenticated,
         loadingAuth,
+        maintenanceMode,
+        setMaintenanceMode,
+        refreshMaintenanceMode,
         notifications,
         unreadNotifCount,
         refreshNotifications,

@@ -1,27 +1,53 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useERP } from '../context/ERPContext.jsx';
-import { X, ExternalLink, Download, FileText, Loader2 } from 'lucide-react';
+import { X, ExternalLink, FileText, Loader2 } from 'lucide-react';
 
 export default function FilePreviewModal() {
   const { previewFile, closeFilePreview } = useERP();
 
+  useEffect(() => {
+    if (!previewFile) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') closeFilePreview();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewFile, closeFilePreview]);
+
   if (!previewFile) return null;
 
   const { name, url, loading } = previewFile;
-  const isImage = url && (url.includes('.jpg') || url.includes('.jpeg') || url.includes('.png') || url.includes('image'));
+  const lowerName = String(name || '').toLowerCase();
+  const lowerUrl = String(url || '').toLowerCase();
+  const isPdf =
+    lowerName.endsWith('.pdf') ||
+    lowerUrl.includes('.pdf') ||
+    lowerUrl.startsWith('data:application/pdf');
+  const isImage = Boolean(
+    url &&
+      !isPdf &&
+      (/\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(lowerUrl) ||
+        lowerUrl.startsWith('data:image/') ||
+        lowerUrl.includes('/image/upload/') ||
+        lowerName.endsWith('.jpg') ||
+        lowerName.endsWith('.jpeg') ||
+        lowerName.endsWith('.png'))
+  );
 
   return (
     <div
-      className="fixed inset-0 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm"
-      style={{ zIndex: 100100 }}
+      className="cf-preview-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={name || 'Attachment Preview'}
       onClick={closeFilePreview}
     >
       <div
-        className="flex flex-col bg-white rounded-2xl shadow-2xl overflow-hidden max-w-4xl w-full max-h-[90vh] border border-slate-200"
+        className="cf-preview-window"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+        {/* Pinned Fixed Header */}
+        <div className="cf-preview-header">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
               <FileText size={16} />
@@ -31,12 +57,12 @@ export default function FilePreviewModal() {
                 {name || 'Attachment Preview'}
               </h3>
               <span className="text-[11px] text-slate-500">
-                Secure ImageKit signed asset
+                Secure signed cloud storage asset
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {url && (
               <a
                 href={url}
@@ -50,35 +76,40 @@ export default function FilePreviewModal() {
               </a>
             )}
             <button
+              type="button"
               onClick={closeFilePreview}
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200 transition-colors"
+              aria-label="Close preview"
+              title="Close preview"
+              className="cf-preview-close"
             >
               <X size={18} />
             </button>
           </div>
         </div>
 
-        {/* Content */}
-        <div className="flex-1 overflow-auto p-4 flex items-center justify-center min-h-[400px] bg-slate-100/60">
+        {/* Fixed-Window Scrollable Content */}
+        <div className="cf-preview-body">
           {loading ? (
-            <div className="flex flex-col items-center gap-2 text-slate-500">
+            <div className="flex flex-col items-center justify-center gap-2 text-slate-500 m-auto">
               <Loader2 size={28} className="animate-spin text-blue-600" />
               <span className="text-xs font-semibold">Generating secure signed preview...</span>
             </div>
           ) : isImage ? (
-            <img
-              src={url}
-              alt={name}
-              className="max-h-[70vh] max-w-full object-contain rounded-xl shadow-xs"
-            />
+            <div className="cf-preview-image-wrap">
+              <img
+                src={url}
+                alt={name || 'Attachment preview'}
+                className="cf-preview-image"
+              />
+            </div>
           ) : url ? (
             <iframe
               src={url}
-              title={name}
-              className="w-full h-[70vh] rounded-xl border border-slate-200 bg-white"
+              title={name || 'Attachment preview'}
+              className="cf-preview-iframe"
             />
           ) : (
-            <div className="text-xs text-rose-500 font-semibold">
+            <div className="text-xs text-rose-500 font-semibold m-auto">
               Failed to load preview for this file.
             </div>
           )}

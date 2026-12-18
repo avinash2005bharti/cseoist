@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import { Routes, Route, Navigate, useLocation, Link } from 'react-router-dom';
 import { useERP } from './context/ERPContext.jsx';
 import DashboardLayout from './layouts/DashboardLayout.jsx';
+import { FullScreenLoader } from './components/common/LoadingLogoOverlay.jsx';
 import { lazyWithRetry as lazy } from './utils/lazyWithRetry.js';
 
 // Auth Pages (Lazy with auto-retry)
@@ -48,12 +49,7 @@ const TeacherConsiderations = lazy(() => import('./pages/teacher/TeacherConsider
 
 const NotFound = lazy(() => import('./pages/NotFound.jsx'));
 
-const PageLoader = () => (
-  <div className="flex flex-col items-center justify-center min-h-[50vh] gap-3">
-    <div className="w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
-    <span className="text-xs text-slate-500 font-bold">Loading Academic Module...</span>
-  </div>
-);
+const PageLoader = () => <FullScreenLoader label="Loading..." />;
 
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 
@@ -61,12 +57,7 @@ function RoleRedirect() {
   const { currentRole, currentUser, isAuthenticated, loadingAuth } = useERP();
 
   if (loadingAuth) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-3">
-        <div className="w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
-        <span className="text-xs text-slate-500 font-bold">Verifying Session...</span>
-      </div>
-    );
+    return <FullScreenLoader label="Loading..." />;
   }
 
   if (!isAuthenticated) {
@@ -85,12 +76,7 @@ function ProtectedLayout() {
   const location = useLocation();
 
   if (loadingAuth) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-screen gap-3">
-        <div className="w-9 h-9 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
-        <span className="text-xs text-slate-500 font-bold">Authenticating Academic Session...</span>
-      </div>
-    );
+    return <FullScreenLoader label="Loading..." />;
   }
 
   if (!isAuthenticated) {

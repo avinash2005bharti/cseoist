@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { ERPProvider } from './context/ERPContext.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
+import LoadingLogoOverlay from './components/common/LoadingLogoOverlay.jsx';
 import App from './App.jsx';
 import './index.css';
 
@@ -26,6 +27,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
       <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <ERPProvider>
           <App />
+          <LoadingLogoOverlay />
         </ERPProvider>
       </BrowserRouter>
     </ErrorBoundary>

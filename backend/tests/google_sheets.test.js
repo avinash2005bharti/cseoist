@@ -17,6 +17,7 @@ import {
   toSheetDateValue,
   formatPeriodList,
   isDateInRange,
+  orderWorksheetTabs,
   sortDateTabTitlesDescending,
   semesterToRoman,
 } from '../src/modules/googleSheets/sheets.utils.js';
@@ -618,4 +619,82 @@ test('replaces grouped date-sheet contents and formats semester headings', async
   });
   assert.equal(fake.updates.length, writesBeforeNoopReconcile);
   assert.equal(fake.formattingRequests.length, formatsBeforeNoopReconcile);
+});
+
+test('sorts semester-section tabs ascending while leaving date-by tabs newest-first', async (t) => {
+  const inputTitles = [
+    ALL_SECTIONS_TAB_TITLE,
+    'V-D',
+    'VI-H',
+    'VI-G',
+    'VI-F',
+    'VI-D',
+    'VI-C',
+    'VI-B',
+    'VI-A',
+    'VI-E',
+    'V-A',
+    'V-B',
+    'V-C',
+    'V-E',
+    'VII-E',
+    'V-F',
+    'UNASSIGNED',
+    'Sheet1',
+    '2026-12-18',
+  ];
+  const sheetsList = inputTitles.map((title, idx) => ({ properties: { sheetId: idx + 1, title } }));
+
+  assert.deepEqual(
+    orderWorksheetTabs(sheetsList).map((s) => s.properties.title),
+    [
+      ALL_SECTIONS_TAB_TITLE,
+      'V-A',
+      'V-B',
+      'V-C',
+      'V-D',
+      'V-E',
+      'V-F',
+      'VI-A',
+      'VI-B',
+      'VI-C',
+      'VI-D',
+      'VI-E',
+      'VI-F',
+      'VI-G',
+      'VI-H',
+      'VII-E',
+      'UNASSIGNED',
+      'Sheet1',
+      '2026-12-18',
+    ]
+  );
+
+  // Supports sections beyond H (e.g. Section I)
+  assert.equal(getClassTabTitle({ semester: 5, sectionName: 'Section I', sectionCode: 'CSE-I-S5' }), 'V-I');
+
+  // Reorders via Google Sheets API even when there is only 1 date tab
+  const batchRequests = [];
+  t.mock.method(sheets.spreadsheets, 'get', async () => ({ data: { sheets: sheetsList } }));
+  t.mock.method(sheets.spreadsheets, 'batchUpdate', async (params) => {
+    batchRequests.push(params.requestBody.requests);
+    return { data: {} };
+  });
+
+  await reorderConsiderationDateTabs();
+
+  assert.equal(batchRequests.length, 1);
+  const reorderedTitles = batchRequests[0]
+    .sort((a, b) => a.updateSheetProperties.properties.index - b.updateSheetProperties.properties.index)
+    .map((req) => sheetsList.find((s) => s.properties.sheetId === req.updateSheetProperties.properties.sheetId).properties.title);
+  assert.deepEqual(reorderedTitles.slice(0, 7), [
+    ALL_SECTIONS_TAB_TITLE,
+    'V-A',
+    'V-B',
+    'V-C',
+    'V-D',
+    'V-E',
+    'V-F',
+  ]);
+  assert.equal(reorderedTitles.at(-1), '2026-12-18');
 });

@@ -37,6 +37,16 @@ const sectionSchema = new mongoose.Schema(
       min: 1,
       max: 500,
     },
+    academicYear: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    batchKey: {
+      type: String,
+      trim: true,
+      default: '',
+    },
   },
   {
     timestamps: true,
@@ -44,6 +54,16 @@ const sectionSchema = new mongoose.Schema(
 );
 
 sectionSchema.index({ department: 1, semester: 1, code: 1 }, { unique: true });
+sectionSchema.index(
+  { department: 1, batchKey: 1, academicYear: 1, semester: 1, name: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      batchKey: { $type: 'string', $gt: '' },
+      academicYear: { $type: 'string', $gt: '' },
+    },
+  }
+);
 
 const Section = mongoose.model('Section', sectionSchema);
 export default Section;

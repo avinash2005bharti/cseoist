@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useERP } from '../../context/ERPContext.jsx';
 import { masterDataApi, mentorshipApi } from '../../api/modulesApi.js';
-import { formatSectionLabel } from '../../utils/constants.js';
+import MoveSemesterModal from '../../components/modals/MoveSemesterModal.jsx';
+import { formatSectionLabel, getSectionLetter } from '../../utils/constants.js';
 import {
   PageHeader,
   Card,
@@ -183,14 +184,34 @@ export default function AdminUsers() {
     }
   }, [page, roleFilter, search, activeTab]);
 
+  const extractAdminSectionToken = (rawVal) => {
+    const raw = String(rawVal || '').trim().toUpperCase();
+    if (!raw) return '';
+    const parsed = getSectionLetter(raw);
+    if (/^[A-Z]$/.test(parsed)) return parsed;
+    return raw
+      .replace(/^SECTION\s*/i, '')
+      .replace(/^[A-Z]{2,5}[-\s_]+/i, '')
+      .replace(/(?:[-\s_]*(?:SEM|S)\d+)$/i, '')
+      .trim();
+  };
+
   // Handle Section Creation
   const handleCreateSection = async (e) => {
     e.preventDefault();
+    const cleanName = extractAdminSectionToken(newSecName);
+    if (!cleanName) {
+      addToast({
+        type: 'danger',
+        title: 'Invalid Section Name',
+        message: 'Please enter a valid section letter such as I or Section I.',
+      });
+      return;
+    }
     setCreatingSection(true);
     try {
-      const cleanName = newSecName.replace(/^Section\s*/i, '').trim();
       const semNum = Number(newSecSemester);
-      const codeToUse = (newSecCode || `CSE-${cleanName}-S${semNum}`).toUpperCase().trim();
+      const codeToUse = `CSE-${cleanName}-S${semNum}`;
       await masterDataApi.createSection({
         name: `Section ${cleanName}`,
         code: codeToUse,
@@ -214,7 +235,7 @@ export default function AdminUsers() {
       addToast({
         type: 'danger',
         title: 'Section Creation Failed',
-        message: err.response?.data?.message || err.message,
+        message: err.response?.data?.error?.message || err.response?.data?.message || err.message,
       });
     } finally {
       setCreatingSection(false);
@@ -523,35 +544,6 @@ export default function AdminUsers() {
     }
   };
 
-  // Execute Move Semester for a Section
-  const executeMoveSemester = async () => {
-    if (!semesterModalData) return;
-    setActionProcessing(true);
-    try {
-      const res = await masterDataApi.moveSectionSemester(
-        semesterModalData.section._id,
-        semesterModalData.direction
-      );
-      addToast({
-        type: 'success',
-        title: 'Semester Updated',
-        message:
-          res?.data?.message ||
-          `Section ${semesterModalData.section.code} moved to Semester ${semesterModalData.newSemester}.`,
-      });
-      setSemesterModalData(null);
-      fetchSections();
-    } catch (err) {
-      addToast({
-        type: 'danger',
-        title: 'Move Semester Failed',
-        message: err.response?.data?.message || err.message,
-      });
-    } finally {
-      setActionProcessing(false);
-    }
-  };
-
   const copyToClipboard = (text) => {
     navigator.clipboard.writeText(text);
     addToast({
@@ -750,7 +742,22 @@ export default function AdminUsers() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setSemesterModalData({
+                    semester: sections[0]?.semester || 5,
+                    departmentId: sections[0]?.department?._id || sections[0]?.department || null,
+                    direction: 'next',
+                  });
+                }}
+                className="text-xs font-bold cursor-pointer"
+              >
+                <Layers size={13} />
+                Promote / Demote Whole Semester
+              </Button>
+
               <Button
                 variant="primary"
                 onClick={() => {
@@ -1846,72 +1853,18 @@ export default function AdminUsers() {
 
       {/* MODAL 2: MOVE SEMESTER CONFIRMATION MODAL */}
       {semesterModalData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center gap-3 text-slate-900">
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  semesterModalData.direction === 'next'
-                    ? 'bg-blue-100 text-blue-700'
-                    : 'bg-amber-100 text-amber-700'
-                }`}
-              >
-                <Layers size={20} />
-              </div>
-              <div>
-                <h3 className="font-heading font-black text-sm text-slate-900">
-                  {semesterModalData.direction === 'next' ? 'Promote Section Semester' : 'Revert Section Semester'}
-                </h3>
-                <span className="text-xs text-slate-500 font-medium">
-                  {semesterModalData.section.name} ({semesterModalData.section.code})
-                </span>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-              <div className="flex items-center justify-between font-bold">
-                <span className="text-slate-500">Current Semester:</span>
-                <span className="font-black text-slate-900">
-                  Semester {semesterModalData.section.semester}
-                </span>
-              </div>
-              <div className="flex items-center justify-between font-bold text-blue-700">
-                <span>New Target Semester:</span>
-                <span className="font-black text-sm">
-                  Semester {semesterModalData.newSemester} (Year {semesterModalData.newYear})
-                </span>
-              </div>
-              <div className="flex items-center justify-between font-bold text-slate-700 pt-2 border-t border-slate-200">
-                <span>Affected Enrolled Students:</span>
-                <span className="font-black px-2 py-0.5 rounded bg-blue-100 text-blue-800">
-                  {semesterModalData.section.studentCount} Students
-                </span>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-600">
-              This action will update the semester on the section record, move all enrolled students forward/backward, and adjust active Tutor Guardian assignment records.
-            </p>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <Button
-                variant="secondary"
-                disabled={actionProcessing}
-                onClick={() => setSemesterModalData(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                disabled={actionProcessing}
-                onClick={executeMoveSemester}
-                className="cursor-pointer"
-              >
-                {actionProcessing ? 'Updating Section...' : 'Confirm Semester Move'}
-              </Button>
-            </div>
-          </div>
-        </div>
+        <MoveSemesterModal
+          section={semesterModalData.section}
+          semester={semesterModalData.semester}
+          departmentId={semesterModalData.departmentId}
+          direction={semesterModalData.direction}
+          onClose={() => setSemesterModalData(null)}
+          onSuccess={() => {
+            setSemesterModalData(null);
+            fetchSections();
+            fetchUsers();
+          }}
+        />
       )}
 
       {/* MODAL 3: APPOINT / REMOVE HOD CONFIRMATION */}
@@ -2148,11 +2101,11 @@ export default function AdminUsers() {
                   onChange={(e) => {
                     const val = e.target.value;
                     setNewSecName(val);
-                    const clean = val.replace(/^Section\s*/i, '').trim();
+                    const clean = extractAdminSectionToken(val);
                     setNewSecCode(`CSE-${clean || 'X'}-S${newSecSemester}`);
                   }}
-                  placeholder="e.g. Section E"
-                  className="input-field w-full text-xs"
+                  placeholder="e.g. I or Section I"
+                  className="input-field w-full text-xs uppercase"
                 />
               </div>
 
@@ -2166,7 +2119,7 @@ export default function AdminUsers() {
                     onChange={(e) => {
                       const sem = Number(e.target.value);
                       setNewSecSemester(sem);
-                      const clean = newSecName.replace(/^Section\s*/i, '').trim();
+                      const clean = extractAdminSectionToken(newSecName);
                       setNewSecCode(`CSE-${clean || 'X'}-S${sem}`);
                     }}
                     className="form-select w-full bg-slate-50 border-slate-200 rounded-xl py-2 px-3 text-xs font-bold"
@@ -2186,10 +2139,10 @@ export default function AdminUsers() {
                   <input
                     type="text"
                     required
+                    readOnly
                     value={newSecCode}
-                    onChange={(e) => setNewSecCode(e.target.value.toUpperCase())}
-                    placeholder="CSE-E-S5"
-                    className="input-field w-full text-xs font-mono uppercase bg-slate-50"
+                    placeholder="CSE-I-S5"
+                    className="input-field w-full text-xs font-mono uppercase bg-slate-50 text-slate-600"
                   />
                 </div>
 

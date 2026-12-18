@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { sendSuccess } from '../../utils/response.js';
 import asyncHandler from '../../utils/asyncHandler.js';
 import env from '../../config/env.js';
+import { isOriginAllowed, normalizeOrigin, splitOrigins } from '../../config/cors.js';
 import teacherPasscodeService from './teacherPasscode.service.js';
 
 const REFRESH_COOKIE_OPTIONS = {
@@ -14,12 +15,30 @@ const REFRESH_COOKIE_OPTIONS = {
 };
 
 const OAUTH_STATE_COOKIE = 'google_oauth_state';
+const OAUTH_CLIENT_COOKIE = 'google_oauth_client_origin';
 const OAUTH_STATE_COOKIE_OPTIONS = {
   httpOnly: true,
   secure: env.COOKIE_SECURE || env.NODE_ENV === 'production',
   sameSite: 'lax',
   maxAge: 10 * 60 * 1000,
   path: '/auth/google/callback',
+};
+
+const getPrimaryClientUrl = () => {
+  const firstConfigured = [
+    ...splitOrigins(env.CLIENT_URL),
+    ...splitOrigins(env.BACKUP_CLIENT_URL),
+  ]
+    .map((u) => normalizeOrigin(u))
+    .find(Boolean);
+  return firstConfigured || 'http://localhost:5173';
+};
+
+const resolveAllowedClientOrigin = (candidate) => {
+  if (!candidate) return null;
+  const origin = normalizeOrigin(candidate);
+  if (!origin || !/^https?:\/\//i.test(origin)) return null;
+  return isOriginAllowed(origin) ? origin : null;
 };
 
 export const login = asyncHandler(async (req, res) => {
@@ -153,7 +172,8 @@ const getGoogleRedirectUri = (req) => {
     // Specifically registered by user in Google Console: https://cseoist.onrender.com//auth/google/callback
     return 'https://cseoist.onrender.com//auth/google/callback';
   }
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const rawProto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const protocol = String(rawProto).split(',')[0].trim();
   return `${protocol}://${host}/auth/google/callback`;
 };
 
@@ -165,6 +185,14 @@ export const initiateGoogleAuth = asyncHandler(async (req, res) => {
   const redirectUri = getGoogleRedirectUri(req);
   const state = crypto.randomBytes(32).toString('base64url');
   res.cookie(OAUTH_STATE_COOKIE, state, OAUTH_STATE_COOKIE_OPTIONS);
+
+  const requestedOrigin =
+    resolveAllowedClientOrigin(req.query.redirect_origin) ||
+    resolveAllowedClientOrigin(req.get('origin')) ||
+    resolveAllowedClientOrigin(req.get('referer'));
+  if (requestedOrigin) {
+    res.cookie(OAUTH_CLIENT_COOKIE, requestedOrigin, OAUTH_STATE_COOKIE_OPTIONS);
+  }
   const params = new URLSearchParams({
     client_id: env.GOOGLE_CLIENT_ID,
     redirect_uri: redirectUri,
@@ -181,9 +209,11 @@ export const initiateGoogleAuth = asyncHandler(async (req, res) => {
 
 export const handleGoogleCallback = asyncHandler(async (req, res) => {
   const { code, error, state } = req.query;
-  const clientUrl = env.CLIENT_URL || 'http://localhost:5173';
+  const clientUrl =
+    resolveAllowedClientOrigin(req.cookies?.[OAUTH_CLIENT_COOKIE]) || getPrimaryClientUrl();
   const storedState = req.cookies?.[OAUTH_STATE_COOKIE];
   res.clearCookie(OAUTH_STATE_COOKIE, OAUTH_STATE_COOKIE_OPTIONS);
+  res.clearCookie(OAUTH_CLIENT_COOKIE, OAUTH_STATE_COOKIE_OPTIONS);
 
   if (error) {
     console.error('❌ Google OAuth callback error:', error);

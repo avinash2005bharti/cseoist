@@ -1,5 +1,6 @@
 import React, { useId } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { LogoSpinner } from './LoadingLogoOverlay.jsx';
 
 export default function PaginationControls({
   meta,
@@ -13,17 +14,23 @@ export default function PaginationControls({
   const page = meta.page || 1;
   const limit = meta.limit || 20;
   const total = meta.total || 0;
-  const totalPages = meta.totalPages || 0;
+  const totalPages = Math.max(meta.totalPages || 1, 1);
   const firstItem = total === 0 ? 0 : (page - 1) * limit + 1;
   const lastItem = Math.min(page * limit, total);
 
   return (
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm">
-      <div className="text-xs font-medium text-slate-500" aria-live="polite">
-        Showing {firstItem}-{lastItem} of {total}
+      <div className="flex items-center gap-2.5 text-xs font-medium text-slate-500" aria-live="polite">
+        <span>Showing {firstItem}-{lastItem} of {total}</span>
+        {loading && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+            <LogoSpinner size="xs" alt="Loading page" />
+            <span>Loading...</span>
+          </span>
+        )}
       </div>
       <div className="flex items-center gap-2">
-        <label className="text-xs font-medium text-slate-500" htmlFor="pagination-page-size">
+        <label className="text-xs font-medium text-slate-500" htmlFor={pageSizeId}>
           Rows per page
         </label>
         <select

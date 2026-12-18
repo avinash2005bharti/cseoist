@@ -34,10 +34,73 @@ export const getSemesterOrderFromTitle = (title) => {
 export const getSectionLetter = (classSnapshot) => {
   const candidates = [classSnapshot?.sectionCode, classSnapshot?.sectionName];
   for (const candidate of candidates) {
-    const match = String(candidate || '').trim().match(/(?:^|[-\s])([A-H])(?:(?:-SEM|-S)\d+)?$/i);
+    const cleaned = String(candidate || '')
+      .trim()
+      .replace(/(?:[\s\-_]*(?:SEM|S)\s*\d+)$/i, '')
+      .trim();
+    const match = cleaned.match(/(?:^|[-\s_]|\d)([A-Z])$/i);
     if (match) return match[1].toUpperCase();
   }
   return null;
+};
+
+const SECTION_TAB_PATTERN = /^(I|II|III|IV|V|VI|VII|VIII)-([A-Z]+)$/i;
+const DATE_TAB_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+export const parseSectionTabTitle = (title) => {
+  const match = String(title || '').trim().match(SECTION_TAB_PATTERN);
+  if (!match) return null;
+  const semester = ROMAN_TO_SEMESTER[match[1].toUpperCase()] || 999;
+  const section = match[2].toUpperCase();
+  return { semester, section };
+};
+
+export const isSemesterSectionTabTitle = (title) => Boolean(parseSectionTabTitle(title));
+
+export const compareSectionTabTitles = (leftTitle, rightTitle) => {
+  const left = parseSectionTabTitle(leftTitle);
+  const right = parseSectionTabTitle(rightTitle);
+  if (left && right) {
+    return (
+      left.semester - right.semester
+      || left.section.localeCompare(right.section, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }
+  return String(leftTitle || '').localeCompare(String(rightTitle || ''), undefined, { sensitivity: 'base' });
+};
+
+export const orderWorksheetTabs = (tabs = []) => {
+  const overviewTabs = [];
+  const sectionTabs = [];
+  const unassignedTabs = [];
+  const otherNonDateTabs = [];
+  const dateTabs = [];
+
+  for (const sheet of tabs) {
+    const title = sheet?.properties?.title || '';
+    if (title === ALL_SECTIONS_TAB_TITLE) {
+      overviewTabs.push(sheet);
+    } else if (DATE_TAB_PATTERN.test(title)) {
+      dateTabs.push(sheet);
+    } else if (isSemesterSectionTabTitle(title)) {
+      sectionTabs.push(sheet);
+    } else if (title === 'UNASSIGNED' || title === 'STAFF') {
+      unassignedTabs.push(sheet);
+    } else {
+      otherNonDateTabs.push(sheet);
+    }
+  }
+
+  sectionTabs.sort((a, b) => compareSectionTabTitles(a.properties?.title, b.properties?.title));
+  dateTabs.sort((a, b) => (b.properties?.title || '').localeCompare(a.properties?.title || ''));
+
+  return [
+    ...overviewTabs,
+    ...sectionTabs,
+    ...unassignedTabs,
+    ...otherNonDateTabs,
+    ...dateTabs,
+  ];
 };
 
 export const getClassTabTitle = (classSnapshot, fallback = 'UNASSIGNED') => {

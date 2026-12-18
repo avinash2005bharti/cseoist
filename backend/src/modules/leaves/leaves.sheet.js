@@ -12,7 +12,7 @@ import {
   compareRowsByRollNumber,
   toSheetDateValue,
 } from '../googleSheets/sheets.utils.js';
-import { syncRowsToWorksheets } from '../googleSheets/worksheetSync.js';
+import { syncRowsToWorksheets, reorderSpreadsheetTabs } from '../googleSheets/worksheetSync.js';
 import { enqueueSheetsSync } from '../googleSheets/syncService.js';
 
 export const LEAVE_SHEET_HEADERS = [
@@ -135,6 +135,10 @@ export const processLeaveSyncBatch = async (leaveIds, { forceFormat = false } = 
     sortRows: compareRowsByDate([7, 8]),
     sortGroupRows: sortLeaveDateRowsByRollNumber,
     forceFormat,
+  });
+  await reorderSpreadsheetTabs({
+    client: sheets,
+    spreadsheetId: leavesSpreadsheetId,
   });
   console.info(`[Google Sheets] Synchronized ${items.length} leave record(s) in a batch.`);
 };

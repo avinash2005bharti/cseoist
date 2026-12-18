@@ -2,7 +2,7 @@ import {
   runGoogleSheetsRequest,
   runQuotaAwareWrite,
 } from './quotaAwareSheets.js';
-import { buildGroupedDateSheetRows } from './sheets.utils.js';
+import { buildGroupedDateSheetRows, orderWorksheetTabs } from './sheets.utils.js';
 
 const locks = new Map();
 const worksheetCache = new Map();
@@ -813,4 +813,31 @@ export const syncRowsToWorksheets = async ({
       if (locks.get(lockKey) === operation) locks.delete(lockKey);
     }
   }
+};
+
+export const reorderSpreadsheetTabs = async ({ client, spreadsheetId }) => {
+  if (!spreadsheetId) return;
+  const response = await readRequest(() => client.spreadsheets.get({
+    spreadsheetId,
+    fields: 'sheets.properties(sheetId,title,index)',
+  }), 'spreadsheets.get reorder date tabs');
+  const tabs = response.data.sheets || [];
+  if (tabs.length < 2) return;
+
+  const orderedTabs = orderWorksheetTabs(tabs);
+  if (orderedTabs.every((sheet, index) => tabs[index]?.properties?.sheetId === sheet.properties?.sheetId)) {
+    return;
+  }
+
+  await writeRequest(() => client.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: orderedTabs.map((sheet, index) => ({
+        updateSheetProperties: {
+          properties: { sheetId: sheet.properties.sheetId, index },
+          fields: 'index',
+        },
+      })),
+    },
+  }), 'spreadsheets.batchUpdate reorder date tabs');
 };

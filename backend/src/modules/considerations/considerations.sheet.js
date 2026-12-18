@@ -10,6 +10,7 @@ import {
   getInclusiveDateKeys,
   getSectionLabel,
   getSemesterGroupTitle,
+  isSemesterSectionTabTitle,
   compareRowsByDateDescending,
   compareRowsByRollNumber,
   toSheetDateValue,
@@ -19,11 +20,11 @@ import {
 } from '../googleSheets/sheets.utils.js';
 import {
   runGoogleSheetsRequest,
-  runQuotaAwareWrite,
 } from '../googleSheets/quotaAwareSheets.js';
 import {
   replaceWorksheetContents,
   syncRowsToWorksheets,
+  reorderSpreadsheetTabs,
 } from '../googleSheets/worksheetSync.js';
 import { getTodayIST } from '../../utils/dates.js';
 import { enqueueSheetsSync } from '../googleSheets/syncService.js';
@@ -110,7 +111,7 @@ const withSheetSyncLock = (work) => {
 };
 
 const isSectionTab = (title) => (
-  title === 'UNASSIGNED' || /^(I|II|III|IV|V|VI|VII|VIII)-[A-H]$/.test(title)
+  title === 'UNASSIGNED' || isSemesterSectionTabTitle(title)
 );
 
 const getDateGroupTitle = (requestData) => (
@@ -120,37 +121,10 @@ const getDateGroupTitle = (requestData) => (
 const sortDateRowsByRollNumber = compareRowsByRollNumber(2, [1]);
 
 export const reorderConsiderationDateTabs = async () => {
-  const response = await runGoogleSheetsRequest(() => sheets.spreadsheets.get({
+  await reorderSpreadsheetTabs({
+    client: sheets,
     spreadsheetId: considerationsSpreadsheetId,
-    fields: 'sheets.properties(sheetId,title,index)',
-  }), 'spreadsheets.get reorder date tabs');
-  const tabs = response.data.sheets || [];
-  const dateTabs = tabs.filter((sheet) => /^\d{4}-\d{2}-\d{2}$/.test(sheet.properties?.title || ''));
-  if (dateTabs.length < 2) return;
-
-  const dateTitles = new Set(dateTabs.map((sheet) => sheet.properties.title));
-  const nonDateTabs = tabs.filter((sheet) => !dateTitles.has(sheet.properties?.title));
-  const orderedTabs = [
-    ...nonDateTabs,
-    ...sortDateTabTitlesDescending([...dateTitles]).map((title) => (
-      dateTabs.find((sheet) => sheet.properties.title === title)
-    )),
-  ];
-  if (orderedTabs.every((sheet, index) => tabs[index]?.properties?.sheetId === sheet.properties?.sheetId)) {
-    return;
-  }
-
-  await runQuotaAwareWrite(() => sheets.spreadsheets.batchUpdate({
-    spreadsheetId: considerationsSpreadsheetId,
-    requestBody: {
-      requests: orderedTabs.map((sheet, index) => ({
-        updateSheetProperties: {
-          properties: { sheetId: sheet.properties.sheetId, index },
-          fields: 'index',
-        },
-      })),
-    },
-  }), 'spreadsheets.batchUpdate reorder date tabs');
+  });
 };
 
 const syncApprovedConsiderations = ({ forceFormat = false } = {}) => withSheetSyncLock(async () => {

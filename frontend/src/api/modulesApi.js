@@ -152,8 +152,30 @@ export const masterDataApi = {
     return apiClient.delete(`/sections/${id}`);
   },
 
-  moveSectionSemester: async (id, direction) => {
-    return apiClient.post(`/sections/${id}/move-semester`, { direction });
+  previewMoveWholeSemester: async (params = {}) => {
+    return apiClient.get('/sections/move-semester/preview', {
+      params,
+      _skipGlobalLoader: true,
+    });
+  },
+
+  moveWholeSemester: async (payload = {}) => {
+    return apiClient.post('/sections/move-semester', payload);
+  },
+
+  previewMoveSectionSemester: async (id, params = {}) => {
+    return apiClient.get(`/sections/${id}/move-semester/preview`, {
+      params,
+      _skipGlobalLoader: true,
+    });
+  },
+
+  moveSectionSemester: async (id, payloadOrDirection) => {
+    const body =
+      typeof payloadOrDirection === 'string'
+        ? { direction: payloadOrDirection }
+        : payloadOrDirection || {};
+    return apiClient.post(`/sections/${id}/move-semester`, body);
   },
 
   getUsers: async (params = {}) => {

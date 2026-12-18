@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useERP } from '../../context/ERPContext.jsx';
 import { considerationApi, leaveApi } from '../../api';
-import { PaginationControls } from '../../components/common';
+import { PaginationControls, InlineLoadingLogo } from '../../components/common';
 import {
   Eye,
   SquareCheck,
@@ -282,10 +282,10 @@ export default function TgRequests() {
       )}
       <div className="space-y-4 max-w-4xl">
         {loading ? (
-          <div className="p-12 text-center bg-card rounded-xl border border-border shadow-xs">
-            <div className="w-8 h-8 border-3 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-            <p className="text-muted-foreground text-sm font-medium">Loading applications...</p>
-          </div>
+          <InlineLoadingLogo
+            label="Loading applications..."
+            className="bg-card rounded-xl border border-border shadow-xs py-12"
+          />
         ) : currentList.length === 0 ? (
           <div className="shadow-sm rounded-xl border border-border bg-card p-12 text-center">
             <p className="font-semibold text-card-foreground text-base">

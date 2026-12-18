@@ -15,6 +15,7 @@ import {
   TableCell,
   EmptyState,
   PaginationControls,
+  InlineLoadingLogo,
 } from '../../components/common';
 import { Calendar, Plus, Eye, Ban, FileText } from 'lucide-react';
 import WorkflowTimeline from '../../components/WorkflowTimeline.jsx';
@@ -168,7 +169,7 @@ export default function StudentLeaves() {
               </div>
             )}
             {loading ? (
-              <div className="p-8 text-center text-sm text-muted-foreground">Loading leave applications...</div>
+              <InlineLoadingLogo label="Loading leave applications..." />
             ) : leaves.length === 0 ? (
               <EmptyState
                 title="No Leave Records Found"

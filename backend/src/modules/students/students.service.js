@@ -3,6 +3,7 @@ import Student from '../../models/Student.js';
 import User from '../../models/User.js';
 import Section from '../../models/Section.js';
 import Department from '../../models/Department.js';
+import { createUniqueSectionInSemester } from '../users/sectionProgression.service.js';
 import MentorGroup from '../../models/MentorGroup.js';
 import Teacher from '../../models/Teacher.js';
 import ConsiderationRequest from '../../models/ConsiderationRequest.js';
@@ -297,23 +298,24 @@ export const updateStudent = async (id, data, actorUser = null) => {
         });
       }
 
-      // If section does not exist in DB yet for this semester, create it automatically
+      // If section does not exist in DB yet for this semester, create it safely without duplicating
       if (!resolvedSection) {
-        const deptId = student.department || (await Department.findOne({ code: 'CSE' }))?._id;
-        if (deptId) {
-          let codeToUse = `CSE-${letter}`;
-          const existingCode = await Section.findOne({ code: codeToUse });
-          if (existingCode && existingCode.semester !== targetSem) {
-            codeToUse = `CSE-${letter}-S${targetSem}`;
-          }
-          resolvedSection = await Section.create({
-            department: deptId,
+        const deptDoc = student.department
+          ? await Department.findById(student.department).lean()
+          : await Department.findOne({ code: 'CSE' }).lean();
+        if (deptDoc?._id) {
+          const deptCode = (deptDoc.code || 'CSE').toUpperCase();
+          const { section: uniqueSec } = await createUniqueSectionInSemester({
+            departmentId: deptDoc._id,
+            departmentCode: deptCode,
             year: Math.ceil(targetSem / 2),
             semester: targetSem,
             name: `Section ${letter}`,
-            code: codeToUse,
+            code: `${deptCode}-${letter}-S${targetSem}`,
             capacity: 90,
+            throwOnDuplicate: false,
           });
+          resolvedSection = uniqueSec;
         }
       }
     }

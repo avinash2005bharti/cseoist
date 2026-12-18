@@ -147,7 +147,8 @@ export default function LoginPage() {
     setError('');
     try {
       await apiClient.get('/health');
-      window.location.href = `${getActiveBackendUrl()}/auth/google`;
+      const redirectOrigin = encodeURIComponent(window.location.origin);
+      window.location.href = `${getActiveBackendUrl()}/auth/google?redirect_origin=${redirectOrigin}`;
     } catch (err) {
       setError(err.message || 'Unable to connect to the authentication service.');
     }

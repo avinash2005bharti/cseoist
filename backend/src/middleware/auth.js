@@ -48,6 +48,7 @@ export const auth = async (req, res, next) => {
       const sharedTeacherAllowedPaths = new Set([
         '/api/v1/auth/me',
         '/api/v1/auth/logout',
+        '/api/v1/settings/maintenance-mode',
         '/api/v1/notifications',
         '/api/v1/notifications/read-all',
         '/api/v1/considerations/teacher-approved',

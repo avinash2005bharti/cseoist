@@ -27,6 +27,7 @@ import {
   Layers3,
   Landmark,
   Building2,
+  Plus,
 } from 'lucide-react';
 
 import { lazyWithRetry } from '../../utils/lazyWithRetry.js';
@@ -74,6 +75,7 @@ export default function HodDashboard() {
   const [showSectionModal, setShowSectionModal] = useState(false);
   const [sectionModalTarget, setSectionModalTarget] = useState(null);
   const [showClassesModal, setShowClassesModal] = useState(false);
+  const [classesInitialCreate, setClassesInitialCreate] = useState(false);
   const [showAddFacultyModal, setShowAddFacultyModal] = useState(false);
   const [showAddStudentModal, setShowAddStudentModal] = useState(false);
   const [moveModalData, setMoveModalData] = useState(null);
@@ -345,12 +347,22 @@ export default function HodDashboard() {
 
   const sectionsWithStudentFallbacks = [...visibleSections, ...studentBackedSections];
 
-  const openSectionDetails = (section) => {
+  const openPromoteDemoteModal = () => {
+    const activeSem = Number(selectedSemNumber && selectedSemNumber !== 'ALL' ? selectedSemNumber : 5);
+    const firstSec = visibleSections[0];
     setSectionModalTarget({
-      section: getSectionLetter(section) || 'B',
-      semester: Number(selectedSemNumber && selectedSemNumber !== 'ALL' ? selectedSemNumber : section.semester || 5),
+      section: (firstSec && getSectionLetter(firstSec)) || 'A',
+      semester: activeSem,
     });
     setShowSectionModal(true);
+  };
+
+  const openSectionDirectory = (section) => {
+    const secLetter = getSectionLetter(section) || 'A';
+    const sem = Number(
+      section?.semester || (selectedSemNumber && selectedSemNumber !== 'ALL' ? selectedSemNumber : 5)
+    );
+    navigate(`/hod/students?semester=${encodeURIComponent(sem)}&section=${encodeURIComponent(secLetter)}`);
   };
 
   // Determine greeting based on current hour
@@ -728,6 +740,24 @@ export default function HodDashboard() {
               <p className="text-[#64748B] text-xs mt-1">Promote or demote sections</p>
             </div>
           </button>
+
+          {/* 7. Section Details */}
+          <button
+            type="button"
+            onClick={() => {
+              setClassesInitialCreate(false);
+              setShowClassesModal(true);
+            }}
+            className="hod-action-card text-left p-4 sm:p-5 flex flex-col justify-between items-start min-h-[135px] sm:min-h-[145px] cursor-pointer group focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+          >
+            <div className="size-9 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-center text-[#2563EB] shrink-0 group-hover:scale-105 transition-transform">
+              <Building2 className="size-5" />
+            </div>
+            <div>
+              <p className="font-bold text-sm text-[#0F172A]">Section Details</p>
+              <p className="text-[#64748B] text-xs mt-1">View & manage sections</p>
+            </div>
+          </button>
         </section>
 
         {/* =======================================================================
@@ -901,43 +931,12 @@ export default function HodDashboard() {
 
                   <button
                     type="button"
-                    onClick={() => setShowClassesModal(true)}
+                    onClick={openPromoteDemoteModal}
                     className="font-semibold rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#0F172A] hover:bg-slate-50 cursor-pointer transition-colors shadow-2xs"
                   >
                     Promote / Demote
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = visibleSections[0];
-                      if (target) openSectionDetails(target);
-                      else {
-                        setSectionModalTarget({ section: 'B', semester: Number(selectedSemNumber && selectedSemNumber !== 'ALL' ? selectedSemNumber : 5) });
-                        setShowSectionModal(true);
-                      }
-                    }}
-                    className="font-semibold text-[#2563EB] text-sm hover:underline cursor-pointer flex items-center gap-1"
-                  >
-                    <span>View details →</span>
-                  </button>
                 </div>
-
-                {/* Mobile View Details Button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = visibleSections[0];
-                    if (target) openSectionDetails(target);
-                    else {
-                      setSectionModalTarget({ section: 'B', semester: Number(selectedSemNumber && selectedSemNumber !== 'ALL' ? selectedSemNumber : 5) });
-                      setShowSectionModal(true);
-                    }
-                  }}
-                  className="sm:hidden font-semibold text-[#2563EB] text-sm hover:underline cursor-pointer"
-                >
-                  View details →
-                </button>
               </div>
 
               {/* Mobile Controls below header (Screen 10) */}
@@ -971,7 +970,7 @@ export default function HodDashboard() {
 
                 <button
                   type="button"
-                  onClick={() => setShowClassesModal(true)}
+                  onClick={openPromoteDemoteModal}
                   className="font-semibold rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A] hover:bg-slate-50 cursor-pointer transition-colors shadow-2xs min-h-[44px] w-full"
                 >
                   Promote / Demote
@@ -990,8 +989,8 @@ export default function HodDashboard() {
                         key={section._id || section.code}
                         role="button"
                         tabIndex={0}
-                        onClick={() => openSectionDetails(section)}
-                        onKeyDown={(e) => e.key === 'Enter' && openSectionDetails(section)}
+                        onClick={() => openSectionDirectory(section)}
+                        onKeyDown={(e) => e.key === 'Enter' && openSectionDirectory(section)}
                         className="hod-section-card p-4 sm:p-5 transition-all cursor-pointer shadow-2xs group"
                       >
                         <div className="flex justify-between items-center">
@@ -1164,6 +1163,7 @@ export default function HodDashboard() {
             onClose={() => setShowSectionModal(false)}
             onOpenClassesCentral={() => {
               setShowSectionModal(false);
+              setClassesInitialCreate(false);
               setShowClassesModal(true);
             }}
           />
@@ -1171,8 +1171,16 @@ export default function HodDashboard() {
 
         {showClassesModal && (
           <ClassesCurriculumModal
-            onClose={() => setShowClassesModal(false)}
-            onUpdated={() => fetchDashboardData()}
+            initialCreate={classesInitialCreate}
+            initialSemester={selectedSemNumber && selectedSemNumber !== 'ALL' ? Number(selectedSemNumber) : 5}
+            onClose={() => {
+              setShowClassesModal(false);
+              setClassesInitialCreate(false);
+            }}
+            onUpdated={() => {
+              fetchDashboardData();
+              fetchDashboardReferenceData();
+            }}
           />
         )}
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useERP } from '../../context/ERPContext.jsx';
 import { masterDataApi } from '../../api/modulesApi.js';
 import {
@@ -21,13 +22,30 @@ import { getSectionLetter } from '../../utils/constants.js';
 
 export default function HodStudents() {
   const { addToast } = useERP();
+  const [searchParams] = useSearchParams();
+
+  const parseSemParam = (raw) => {
+    const num = Number(raw);
+    return Number.isInteger(num) && num >= 1 && num <= 8 ? String(num) : 'ALL';
+  };
+  const parseSecParam = (raw) => {
+    const cleaned = String(raw || '').trim().toUpperCase();
+    return /^[A-H]$/.test(cleaned) ? cleaned : 'ALL';
+  };
 
   const [students, setStudents] = useState([]);
   const [sections, setSections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [semesterFilter, setSemesterFilter] = useState('ALL');
-  const [sectionFilter, setSectionFilter] = useState('ALL');
+  const [semesterFilter, setSemesterFilter] = useState(() => parseSemParam(searchParams.get('semester')));
+  const [sectionFilter, setSectionFilter] = useState(() => parseSecParam(searchParams.get('section')));
+
+  useEffect(() => {
+    const semParam = searchParams.get('semester');
+    const secParam = searchParams.get('section');
+    if (semParam !== null) setSemesterFilter(parseSemParam(semParam));
+    if (secParam !== null) setSectionFilter(parseSecParam(secParam));
+  }, [searchParams]);
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
@@ -89,8 +107,8 @@ export default function HodStudents() {
 
     const optionsMap = new Map();
 
-    // 1. Always seed standard department sections A, B, C, D, E so they are always available
-    ['A', 'B', 'C', 'D', 'E'].forEach((l) => {
+    // 1. Seed standard department sections A..H so URL filter selection renders immediately
+    ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].forEach((l) => {
       optionsMap.set(l, {
         value: l,
         label: `Section ${l}`,

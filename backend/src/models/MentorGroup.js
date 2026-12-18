@@ -41,6 +41,15 @@ const mentorGroupSchema = new mongoose.Schema(
       default: true,
       index: true,
     },
+    isHistorical: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -48,6 +57,7 @@ const mentorGroupSchema = new mongoose.Schema(
 );
 
 mentorGroupSchema.index({ tg: 1, isActive: 1 });
+mentorGroupSchema.index({ section: 1, academicYear: 1, isActive: 1 });
 
 const MentorGroup = mongoose.model('MentorGroup', mentorGroupSchema);
 export default MentorGroup;

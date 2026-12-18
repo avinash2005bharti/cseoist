@@ -1,6 +1,6 @@
 import { sheets, considerationsSpreadsheetId, leavesSpreadsheetId } from '../../config/googleSheets.js';
 import { ALL_SECTIONS_TAB_TITLE } from './sheets.utils.js';
-import { ensureWorksheetWithHeaders } from './worksheetSync.js';
+import { ensureWorksheetWithHeaders, reorderSpreadsheetTabs } from './worksheetSync.js';
 import { CONSIDERATION_SHEET_HEADERS } from '../considerations/considerations.sheet.js';
 import { LEAVE_SHEET_HEADERS } from '../leaves/leaves.sheet.js';
 
@@ -23,5 +23,9 @@ export const processEnsureClassTabsBatch = async (payloads) => {
         index: title === ALL_SECTIONS_TAB_TITLE ? 0 : 1,
       });
     }
+    await reorderSpreadsheetTabs({
+      client: sheets,
+      spreadsheetId: target.spreadsheetId,
+    });
   }
 };

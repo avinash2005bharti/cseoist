@@ -502,6 +502,8 @@ export default function SectionOverviewModal({
       {moveTarget && (
         <MoveSemesterModal
           section={moveTarget.section}
+          semester={currentSemester}
+          departmentId={moveTarget.section?.department?._id || moveTarget.section?.department}
           direction={moveTarget.direction}
           onClose={() => setMoveTarget(null)}
           onSuccess={() => {

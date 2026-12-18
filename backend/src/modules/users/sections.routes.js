@@ -13,62 +13,20 @@ import { sendSuccess, sendCreated } from '../../utils/response.js';
 import ApiError from '../../utils/ApiError.js';
 import { getClassTabTitle } from '../googleSheets/sheets.utils.js';
 import { enqueueSheetsSync } from '../googleSheets/syncService.js';
+import {
+  getSectionLetter,
+  getSectionIdentity,
+  ensurePairedStaticSection,
+  createUniqueSectionInSemester,
+  previewSectionSemesterMove,
+  executeSectionSemesterMove,
+  previewWholeSemesterMove,
+  executeWholeSemesterMove,
+} from './sectionProgression.service.js';
 
 const router = Router();
 
 router.use(auth);
-
-const getNextAcademicYear = (academicYear) => {
-  const match = String(academicYear || '').match(/^(\d{4})-(\d{2}|\d{4})$/);
-  if (!match) return academicYear;
-  const startYear = Number(match[1]) + 1;
-  const endYear = Number(match[2].length === 2 ? String(startYear + 1).slice(-2) : startYear + 1);
-  return `${startYear}-${match[2].length === 2 ? String(endYear).padStart(2, '0') : endYear}`;
-};
-
-const getSectionLetter = (section) => {
-  const codeMatch = section.code?.match(/(?:^|-)([A-H])$/i);
-  if (codeMatch) return codeMatch[1].toUpperCase();
-  const nameMatch = section.name?.match(/([A-H])$/i);
-  return nameMatch ? nameMatch[1].toUpperCase() : null;
-};
-
-const getSectionIdentity = ({ name, code }) => {
-  const source = String(code || name || '').toUpperCase().replace(/^SECTION\s*/i, '');
-  const match = source.match(/([A-Z])(?:-S\d+)?$/);
-  return match ? match[1] : source.replace(/[^A-Z0-9]/g, '');
-};
-
-const getDestinationSection = async (section, newYear) => {
-  const letter = getSectionLetter(section);
-  const destinationSemester = newYear * 2 - 1;
-  if (!letter) return null;
-
-  const exactDestination = await Section.findOne({
-    department: section.department?._id || section.department,
-    year: newYear,
-    semester: destinationSemester,
-    $or: [
-      { code: new RegExp(`^CSE-${letter}(?:-S|-SEM)?${destinationSemester}$`, 'i') },
-      { code: new RegExp(`^CSE-${newYear}${letter}$`, 'i') },
-      { name: new RegExp(`^Year\\s*${newYear}\\s*Section\\s*${letter}$`, 'i') },
-      { name: new RegExp(`^Section\\s*${letter}$`, 'i') },
-    ],
-  }).sort({ semester: 1 });
-
-  if (exactDestination) return exactDestination;
-
-  return Section.findOne({
-    department: section.department?._id || section.department,
-    year: newYear,
-    $or: [
-      { code: new RegExp(`^CSE-${letter}(?:-S|-SEM)?\\d+$`, 'i') },
-      { code: new RegExp(`^CSE-${newYear}${letter}$`, 'i') },
-      { name: new RegExp(`^Year\\s*${newYear}\\s*Section\\s*${letter}$`, 'i') },
-      { name: new RegExp(`^Section\\s*${letter}$`, 'i') },
-    ],
-  }).sort({ semester: 1 });
-};
 
 router.get(
   '/',
@@ -96,7 +54,8 @@ router.get(
 
     const sectionIds = sections.map((s) => s._id);
 
-    // Count students per section in bulk
+    // Count total students per section (matching exact students affected by move-semester)
+    // and track any legacy semester mismatches separately.
     const studentCounts = await Student.aggregate([
       { $match: { section: { $in: sectionIds } } },
       {
@@ -109,24 +68,38 @@ router.get(
       },
       { $unwind: '$sectionDocument' },
       {
-        $match: {
-          $expr: {
-            $eq: [
-              { $ifNull: ['$semester', '$sectionDocument.semester'] },
-              '$sectionDocument.semester',
-            ],
+        $group: {
+          _id: '$section',
+          count: { $sum: 1 },
+          mismatchedSemesterCount: {
+            $sum: {
+              $cond: [
+                {
+                  $ne: [
+                    { $ifNull: ['$semester', '$sectionDocument.semester'] },
+                    '$sectionDocument.semester',
+                  ],
+                },
+                1,
+                0,
+              ],
+            },
           },
         },
       },
-      { $group: { _id: '$section', count: { $sum: 1 } } },
     ]);
     const countMap = new Map();
-    studentCounts.forEach((c) => countMap.set(c._id.toString(), c.count));
+    const mismatchMap = new Map();
+    studentCounts.forEach((c) => {
+      countMap.set(c._id.toString(), c.count);
+      mismatchMap.set(c._id.toString(), c.mismatchedSemesterCount || 0);
+    });
 
-    // Active mentor groups per section
+    // Active mentor groups per section (excluding historical/archived groups)
     const activeGroups = await MentorGroup.find({
       section: { $in: sectionIds },
       isActive: true,
+      isHistorical: { $ne: true },
     }).populate({
       path: 'tg',
       select: '_id user',
@@ -143,6 +116,7 @@ router.get(
         ...sec.toObject(),
         capacity: sec.capacity || 90,
         studentCount: countMap.get(sec._id.toString()) || 0,
+        mismatchedSemesterCount: mismatchMap.get(sec._id.toString()) || 0,
         activeMentorGroup: g ? g.toObject() : null,
         tg: g?.tg || null,
         tgName: g?.tg?.user?.name || null,
@@ -188,29 +162,24 @@ router.post(
     const cleanName = name.replace(/^Section\s*/i, '').trim();
     const formattedName = `Section ${cleanName}`;
     const deptPrefix = (deptDoc.code || 'SEC').toUpperCase().trim();
-    const formattedCode = (code || `${deptPrefix}-${cleanName}-S${semNum}`).toUpperCase().trim();
-
-    const sameSemesterSections = await Section.find({ department, semester: semNum }).select('name code');
-    const requestedIdentity = getSectionIdentity({ name: formattedName, code: formattedCode });
-    const existing = sameSemesterSections.find(
-      (candidate) => getSectionIdentity(candidate) === requestedIdentity
-    );
-    if (existing) {
-      throw ApiError.conflict(
-        `Section ${requestedIdentity} already exists in Semester ${semNum} for this department`
-      );
-    }
+    const parsedLetter = getSectionLetter({ name: formattedName, code: code || '' });
+    const canonicalName = parsedLetter ? `Section ${parsedLetter}` : formattedName;
+    const formattedCode = parsedLetter
+      ? `${deptPrefix}-${parsedLetter}-S${semNum}`
+      : (code || `${deptPrefix}-${cleanName}-S${semNum}`).toUpperCase().trim();
 
     const capNum = parseInt(capacity, 10);
     const finalCapacity = !isNaN(capNum) && capNum >= 1 && capNum <= 500 ? capNum : 90;
 
-    const section = await Section.create({
-      department,
+    const { section } = await createUniqueSectionInSemester({
+      departmentId: department,
+      departmentCode: deptPrefix,
       year: yrNum,
       semester: semNum,
-      name: formattedName,
+      name: canonicalName,
       code: formattedCode,
       capacity: finalCapacity,
+      throwOnDuplicate: true,
     });
 
     await AuditLog.create({
@@ -227,7 +196,46 @@ router.post(
       },
     });
 
+    // Keep odd & even semesters equal by ensuring matching static section in the paired semester
+    try {
+      await ensurePairedStaticSection({ section, departmentCode: deptPrefix });
+    } catch (parityErr) {
+      console.warn('[Sections] Paired static section parity notice:', parityErr.message);
+    }
+
     return sendCreated(res, section);
+  })
+);
+
+router.get(
+  '/move-semester/preview',
+  authorize('HOD', 'ADMIN'),
+  asyncHandler(async (req, res) => {
+    const preview = await previewWholeSemesterMove({
+      departmentId: req.query.departmentId || null,
+      sourceSemester: Number(req.query.sourceSemester),
+      direction: req.query.direction,
+      targetSemester: req.query.targetSemester,
+      actorUser: req.user,
+    });
+    return sendSuccess(res, preview);
+  })
+);
+
+router.post(
+  '/move-semester',
+  authorize('HOD', 'ADMIN'),
+  asyncHandler(async (req, res) => {
+    const result = await executeWholeSemesterMove({
+      departmentId: req.body.departmentId || null,
+      sourceSemester: Number(req.body.sourceSemester),
+      direction: req.body.direction,
+      targetSemester: req.body.targetSemester,
+      tgMappings: req.body.tgMappings || {},
+      allowUnassignedTg: Boolean(req.body.allowUnassignedTg),
+      actorUser: req.user,
+    });
+    return sendSuccess(res, result);
   })
 );
 
@@ -315,235 +323,34 @@ router.delete(
   })
 );
 
+router.get(
+  '/:id/move-semester/preview',
+  authorize('HOD', 'ADMIN'),
+  asyncHandler(async (req, res) => {
+    const preview = await previewSectionSemesterMove({
+      sectionId: req.params.id,
+      direction: req.query.direction,
+      targetSemester: req.query.targetSemester,
+      tgId: req.query.tgId || null,
+      actorUser: req.user,
+    });
+    return sendSuccess(res, preview);
+  })
+);
+
 router.post(
   '/:id/move-semester',
   authorize('HOD', 'ADMIN'),
   asyncHandler(async (req, res) => {
-    const { id } = req.params;
-    const { direction, targetSemester } = req.body;
-    const section = await Section.findById(id).populate('department');
-    if (!section) {
-      throw ApiError.notFound('Section not found');
-    }
-
-    const secDeptId = section.department?._id || section.department;
-    if (req.user.role === 'HOD' && req.user.departmentId && secDeptId && secDeptId.toString() !== req.user.departmentId.toString()) {
-      throw ApiError.forbidden('Forbidden: Cannot move sections in another department');
-    }
-
-    const currentSem = section.semester || 5;
-    let newSemester = currentSem;
-
-    if (targetSemester !== undefined && targetSemester !== null) {
-      newSemester = parseInt(targetSemester, 10);
-    } else if (direction === 'next' || direction === 'forward') {
-      newSemester = currentSem + 1;
-    } else if (direction === 'previous' || direction === 'prev' || direction === 'backward') {
-      newSemester = currentSem - 1;
-    } else {
-      throw ApiError.badRequest('Please specify direction as "next" or "previous"');
-    }
-
-    if (newSemester < 1 || newSemester > 8) {
-      throw ApiError.badRequest(
-        `Semester out of bounds (1-8). Current: Semester ${currentSem}, Attempted: Semester ${newSemester}`
-      );
-    }
-
-    const prevSemester = section.semester;
-    const prevYear = section.year;
-    const newYear = Math.ceil(newSemester / 2);
-    const yearChanged = newYear !== prevYear;
-    const students = await Student.find({ section: section._id }).select('_id user mentorGroup');
-    let destinationSection = section;
-    let destinationAcademicYear = null;
-    let destinationMentorGroup = null;
-
-    const isPromotion = direction === 'next' || direction === 'forward' || newSemester > currentSem;
-    if (yearChanged && isPromotion) {
-      destinationSection = await getDestinationSection(section, newYear);
-      if (!destinationSection) {
-        const letter = getSectionLetter(section);
-        if (!letter) {
-          throw ApiError.notFound(`Destination section for Year ${newYear} was not found`);
-        }
-        destinationSection = await Section.create({
-          department: secDeptId,
-          year: newYear,
-          semester: newYear * 2 - 1,
-          name: `Section ${letter}`,
-          code: `CSE-${letter}-SEM${newYear * 2 - 1}`,
-          capacity: section.capacity || 90,
-        });
-      }
-
-      const oldYearOpeningSemester = newYear * 2 - 3;
-      const oldSectionCode = `CSE-${getSectionLetter(section)}-SEM${oldYearOpeningSemester}`;
-      const oldSectionCollision = await Section.findOne({
-        _id: { $ne: section._id },
-        department: secDeptId,
-        semester: oldYearOpeningSemester,
-        code: oldSectionCode,
-      });
-      if (oldSectionCollision) {
-        throw ApiError.conflict(
-          `Cannot reset ${section.name || section.code} to Semester ${oldYearOpeningSemester}: section code '${oldSectionCode}' already exists.`
-        );
-      }
-
-      section.year = newYear;
-      section.semester = oldYearOpeningSemester;
-      section.name = `Section ${getSectionLetter(section)}`;
-      section.code = oldSectionCode;
-      await section.save();
-
-      const currentAcademicYear = await MentorGroup.findOne({
-        section: section._id,
-        isActive: true,
-      }).select('academicYear');
-      destinationAcademicYear = getNextAcademicYear(currentAcademicYear?.academicYear || '2026-27');
-
-      const destinationOddSemester = newYear * 2 - 1;
-      if (destinationSection.semester !== destinationOddSemester) {
-        destinationSection.semester = destinationOddSemester;
-        destinationSection.name = `Section ${getSectionLetter(destinationSection)}`;
-        destinationSection.code = `CSE-${getSectionLetter(destinationSection)}-SEM${destinationOddSemester}`;
-        await destinationSection.save();
-      }
-      const letter = getSectionLetter(section);
-      const destinationUser = await User.findOne({
-        email: `tgcse${newYear}${letter.toLowerCase()}@oist.in`,
-        role: 'TEACHER',
-        isActive: true,
-      }).select('_id');
-      const destinationTeacher = destinationUser
-        ? await Teacher.findOne({ user: destinationUser._id }).select('_id')
-        : null;
-
-      if (!destinationTeacher) {
-        throw ApiError.notFound(
-          `Tutor Guardian account for Year ${newYear}, Section ${letter || 'matching section'} was not found`
-        );
-      }
-
-      destinationMentorGroup = await MentorGroup.findOneAndUpdate(
-        { section: destinationSection._id, academicYear: destinationAcademicYear },
-        {
-          $set: {
-            department: secDeptId,
-            tg: destinationTeacher._id,
-            semester: destinationOddSemester,
-            isActive: true,
-          },
-          $setOnInsert: { section: destinationSection._id, students: [] },
-        },
-        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
-      );
-
-      const studentIds = students.map((student) => student._id);
-      if (studentIds.length > 0) {
-        await MentorGroup.updateMany(
-          { students: { $in: studentIds } },
-          { $pull: { students: { $in: studentIds } } }
-        );
-        await Student.updateMany(
-          { _id: { $in: studentIds } },
-          {
-            $set: {
-              section: destinationSection._id,
-              semester: newSemester,
-              mentorGroup: destinationMentorGroup._id,
-            },
-          }
-        );
-        await MentorGroup.findByIdAndUpdate(destinationMentorGroup._id, {
-          $addToSet: { students: { $each: studentIds } },
-        });
-      }
-
-      await MentorGroup.updateMany(
-        { section: section._id, isActive: true },
-        { $set: { isActive: false } }
-      );
-    } else {
-      let updatedCode = section.code;
-      if (section.code && /-S\d+$/i.test(section.code)) {
-        updatedCode = section.code.replace(/-S\d+$/i, `-S${newSemester}`);
-        const collision = await Section.findOne({
-          _id: { $ne: section._id },
-          department: secDeptId,
-          semester: newSemester,
-          code: updatedCode,
-        });
-        if (collision) {
-          throw ApiError.conflict(
-            `Cannot move section: Target section code '${updatedCode}' already exists in Semester ${newSemester}`
-          );
-        }
-        section.code = updatedCode;
-      }
-
-      section.semester = newSemester;
-      section.year = newYear;
-      await section.save();
-
-      await Student.updateMany(
-        { section: section._id },
-        { $set: { semester: newSemester } }
-      );
-
-      await MentorGroup.updateMany(
-        { section: section._id, isActive: true },
-        { $set: { semester: newSemester } }
-      );
-    }
-
-    const affectedStudents = students.length;
-
-    // Record Immutable Audit Log
-    await AuditLog.create({
-      actor: req.user?._id || null,
-      action: direction === 'next' ? 'PROMOTE_SECTION_SEMESTER' : 'DEMOTE_SECTION_SEMESTER',
-      entityType: 'Section',
-      entityId: section._id,
-      before: { semester: prevSemester, year: prevYear },
-      after: {
-        semester: newSemester,
-        year: newYear,
-        academicYear: destinationAcademicYear,
-        destinationSection: destinationSection.code,
-        destinationMentorGroup: destinationMentorGroup?._id || null,
-        affectedStudents,
-        sectionCode: destinationSection.code,
-        sectionName: destinationSection.name,
-      },
+    const result = await executeSectionSemesterMove({
+      sectionId: req.params.id,
+      direction: req.body.direction,
+      targetSemester: req.body.targetSemester,
+      tgId: req.body.tgId || null,
+      allowUnassignedTg: Boolean(req.body.allowUnassignedTg),
+      actorUser: req.user,
     });
-
-    const classTabTitle = getClassTabTitle({
-      semester: newSemester,
-      sectionName: destinationSection.name,
-      sectionCode: destinationSection.code,
-    });
-    try {
-      await enqueueSheetsSync({
-        operation: 'ENSURE_CLASS_TABS',
-        recordId: classTabTitle,
-        payload: { classTabTitle },
-      });
-    } catch (error) {
-      console.error(`[Google Sheets Sync Error] Could not queue section tabs ${classTabTitle}:`, error.message);
-    }
-
-    return sendSuccess(res, {
-      section: destinationSection,
-      previousSemester: prevSemester,
-      newSemester,
-      newYear,
-      academicYear: destinationAcademicYear,
-      destinationMentorGroup: destinationMentorGroup?._id || null,
-      affectedStudents,
-      message: `${affectedStudents} student(s) moved from Semester ${prevSemester} to Semester ${newSemester} (Year ${newYear})${yearChanged ? ` and assigned to ${destinationSection.code || destinationSection.name} TG for ${destinationAcademicYear}` : ''}.`,
-    });
+    return sendSuccess(res, result);
   })
 );
 

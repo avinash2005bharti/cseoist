@@ -207,25 +207,32 @@ export function getStudentDisplayName(user, rollNumber) {
  */
 export function getSectionLetter(sectionObjOrStr) {
   if (!sectionObjOrStr) return '';
-  const str = (
+  const candidates =
+    typeof sectionObjOrStr === 'string'
+      ? [sectionObjOrStr]
+      : [sectionObjOrStr.code, sectionObjOrStr.name].filter(Boolean);
+
+  for (const raw of candidates) {
+    const cleaned = String(raw)
+      .trim()
+      .toUpperCase()
+      .replace(/(?:[\s\-_]*(?:SEM|S)\s*\d+)$/i, '')
+      .replace(/(?:[\s\-_]+(?:B?\d{4}|\d{4}-\d{2}))$/i, '')
+      .replace(/(?:[\s\-_]*(?:SEM|S)\s*\d+)$/i, '')
+      .trim();
+
+    const trailingLetterMatch = cleaned.match(/(?:^|[\s\-_]|\d)([A-Z])$/i);
+    if (trailingLetterMatch) return trailingLetterMatch[1].toUpperCase();
+
+    const explicitSectionMatch = cleaned.match(/\bSEC(?:TION)?[\s\-_]*([A-Z])\b/i);
+    if (explicitSectionMatch) return explicitSectionMatch[1].toUpperCase();
+  }
+
+  const fallback =
     typeof sectionObjOrStr === 'string'
       ? sectionObjOrStr
-      : (sectionObjOrStr.code || sectionObjOrStr.name || '')
-  ).trim().toUpperCase();
-
-  const yearPrefixedCseMatch = str.match(/CSE[\s\-_]*\d*[\s\-_]*([A-Z])(?:[\s\-_]*(?:SEM|S)\d+)?$/i);
-  if (yearPrefixedCseMatch) return yearPrefixedCseMatch[1].toUpperCase();
-
-  const cseMatch = str.match(/CSE[\s\-_]*(?:SEM\s*\d+[\s\-_]*|\d+[\s\-_]*)?([A-Z0-9]+)/i);
-  if (cseMatch) return cseMatch[1].toUpperCase();
-
-  const secMatch = str.match(/SEC(?:TION)?[\s\-_]*([A-Z0-9]+)/i);
-  if (secMatch) return secMatch[1].toUpperCase();
-
-  const endMatch = str.match(/(?:^|[\s\-_])([A-Z0-9]+)$/i);
-  if (endMatch) return endMatch[1].toUpperCase();
-
-  return str;
+      : (sectionObjOrStr.code || sectionObjOrStr.name || '');
+  return String(fallback).trim().toUpperCase();
 }
 
 /**

@@ -1,14 +1,10 @@
 import connectDB from '../config/db.js';
 import env from '../config/env.js';
 import Section from '../models/Section.js';
+import Department from '../models/Department.js';
 import Student from '../models/Student.js';
 import MentorGroup from '../models/MentorGroup.js';
-
-const getSectionIdentity = ({ name, code }) => {
-  const source = String(code || name || '').toUpperCase().replace(/^SECTION\s*/i, '');
-  const match = source.match(/([A-Z])(?:-S\d+)?$/);
-  return match ? match[1] : source.replace(/[^A-Z0-9]/g, '');
-};
+import { getSectionIdentity, getSectionLetter } from '../modules/users/sectionProgression.service.js';
 
 export const cleanupDuplicateSections = async () => {
   if (!env.MONGODB_URI || env.MONGODB_URI.includes('<username>') || env.MONGODB_URI.includes('<password>')) {
@@ -16,18 +12,22 @@ export const cleanupDuplicateSections = async () => {
   }
 
   await connectDB();
-  const sections = await Section.find({ semester: { $in: [5, 7] } }).sort({ createdAt: 1 });
+  const departments = await Department.find().lean();
+  const deptCodeMap = new Map(departments.map((d) => [d._id.toString(), (d.code || 'CSE').toUpperCase()]));
+
+  const sections = await Section.find().sort({ createdAt: 1 });
   const groups = new Map();
   sections.forEach((section) => {
-    const key = `${section.department.toString()}:${section.semester}:${getSectionIdentity(section)}`;
+    const identity = getSectionIdentity(section);
+    const key = `${section.department.toString()}:${section.semester}:${identity}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(section);
   });
 
   const deleted = [];
-  for (const candidates of groups.values()) {
-    if (candidates.length < 2) continue;
+  const normalized = [];
 
+  for (const candidates of groups.values()) {
     const counts = await Promise.all(candidates.map((section) => Student.countDocuments({ section: section._id })));
     const occupied = candidates.filter((_, index) => counts[index] > 0);
     if (occupied.length > 1) {
@@ -36,24 +36,56 @@ export const cleanupDuplicateSections = async () => {
       );
     }
 
-    const keeper = occupied[0] || candidates[0];
+    // Prefer occupied section, otherwise prefer standard -S<sem> / -SEM<sem> code over malformed legacy names
+    const canonical = candidates.find((c) => /-S(?:EM)?\d+$/i.test(c.code) && !/YEAR/i.test(c.code));
+    const keeper = occupied[0] || canonical || candidates[0];
+
     for (const [index, section] of candidates.entries()) {
       if (section._id.equals(keeper._id)) continue;
+      // Preserve any active MentorGroup by re-pointing only if keeper doesn't already have one
+      const keeperGroup = await MentorGroup.findOne({ section: keeper._id, isActive: true });
+      if (!keeperGroup) {
+        const dupActiveGroup = await MentorGroup.findOne({ section: section._id, isActive: true });
+        if (dupActiveGroup) {
+          dupActiveGroup.section = keeper._id;
+          await dupActiveGroup.save();
+        }
+      }
       await MentorGroup.deleteMany({ section: section._id });
       await Section.findByIdAndDelete(section._id);
       deleted.push({ code: section.code, semester: section.semester, students: counts[index] });
     }
+
+    // Normalize malformed keeper code/name (e.g. CSE-YEAR 3 H -> CSE-H-S5 / Section H)
+    const letter = getSectionLetter(keeper);
+    if (letter && (/YEAR/i.test(keeper.code) || keeper.name !== `Section ${letter}`)) {
+      const deptCode = deptCodeMap.get(keeper.department.toString()) || 'CSE';
+      const targetCode = `${deptCode}-${letter}-S${keeper.semester}`;
+      const conflict = await Section.findOne({
+        _id: { $ne: keeper._id },
+        department: keeper.department,
+        semester: keeper.semester,
+        code: targetCode,
+      });
+      keeper.name = `Section ${letter}`;
+      if (!conflict) keeper.code = targetCode;
+      await keeper.save();
+      normalized.push({ from: candidates[0].code, to: keeper.code, semester: keeper.semester });
+    }
   }
 
-  return deleted;
+  return { deleted, normalized };
 };
 
 if (process.argv[1] && process.argv[1].endsWith('cleanup-duplicate-sections.js')) {
   cleanupDuplicateSections()
-    .then((deleted) => {
-      console.log(`Deleted ${deleted.length} duplicate empty section(s).`);
+    .then(({ deleted, normalized }) => {
+      console.log(`Deleted ${deleted.length} duplicate empty section(s); normalized ${normalized.length} section(s).`);
       deleted.forEach(({ code, semester, students }) => {
-        console.log(`${code} (Semester ${semester}, students: ${students})`);
+        console.log(`Deleted duplicate: ${code} (Semester ${semester}, students: ${students})`);
+      });
+      normalized.forEach(({ from, to, semester }) => {
+        console.log(`Normalized: ${from} -> ${to} (Semester ${semester})`);
       });
       process.exit(0);
     })

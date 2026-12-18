@@ -14,23 +14,32 @@ import {
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext.jsx';
 import { masterDataApi } from '../../api';
+import { getSectionLetter } from '../../utils/constants.js';
 import MoveSemesterModal from './MoveSemesterModal.jsx';
 
-export default function ClassesCurriculumModal({ onClose, onUpdated }) {
+export default function ClassesCurriculumModal({
+  onClose,
+  onUpdated,
+  initialCreate = false,
+  initialSemester = 5,
+}) {
   const { addToast } = useERP();
 
-  const [activeYear, setActiveYear] = useState('3rd Year');
-  const [activeSemester, setActiveSemester] = useState(5);
+  const resolvedInitSem = Number(initialSemester) >= 1 && Number(initialSemester) <= 8 ? Number(initialSemester) : 5;
+  const resolvedInitYear = ['1st Year', '2nd Year', '3rd Year', '4th Year'][Math.ceil(resolvedInitSem / 2) - 1] || '3rd Year';
+
+  const [activeYear, setActiveYear] = useState(resolvedInitYear);
+  const [activeSemester, setActiveSemester] = useState(resolvedInitSem);
 
   const [sections, setSections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [moveTarget, setMoveTarget] = useState(null);
 
   // Section Provisioning Form State
-  const [isProvisioning, setIsProvisioning] = useState(false);
+  const [isProvisioning, setIsProvisioning] = useState(Boolean(initialCreate));
   const [newSectionName, setNewSectionName] = useState('');
   const [newSectionCode, setNewSectionCode] = useState('');
-  const [newSectionSemester, setNewSectionSemester] = useState(5);
+  const [newSectionSemester, setNewSectionSemester] = useState(resolvedInitSem);
   const [newSectionCapacity, setNewSectionCapacity] = useState(90);
   const [submitting, setSubmitting] = useState(false);
 
@@ -45,6 +54,38 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
     '3rd Year': [5, 6],
     '4th Year': [7, 8],
   };
+
+  const extractSectionToken = (rawVal) => {
+    const raw = String(rawVal || '').trim().toUpperCase();
+    if (!raw) return '';
+    const parsed = getSectionLetter(raw);
+    if (/^[A-Z]$/.test(parsed)) return parsed;
+    return raw
+      .replace(/^SECTION\s*/i, '')
+      .replace(/^[A-Z]{2,5}[-\s_]+/i, '')
+      .replace(/(?:[-\s_]*(?:SEM|S)\d+)$/i, '')
+      .trim();
+  };
+
+  const getNextAvailableSectionLetter = (semNum, sourceList = sections) => {
+    const used = new Set(
+      (sourceList || [])
+        .filter((s) => Number(s.semester) === Number(semNum))
+        .map((s) => extractSectionToken(s.code || s.name))
+        .filter(Boolean)
+    );
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+    return alphabet.find((ch) => !used.has(ch)) || 'A';
+  };
+
+  const newSectionToken = extractSectionToken(newSectionName);
+  const duplicateTargetSection = newSectionToken
+    ? (sections || []).find(
+        (s) =>
+          Number(s.semester) === Number(newSectionSemester) &&
+          extractSectionToken(s.code || s.name) === newSectionToken
+      )
+    : null;
 
   const fetchSections = async () => {
     setLoading(true);
@@ -78,13 +119,24 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
 
   const handleAddSection = async (e) => {
     e.preventDefault();
-    if (!newSectionName.trim()) return;
+    const cleanName = extractSectionToken(newSectionName);
+    if (!cleanName) {
+      addToast('Invalid Section Name', 'Please enter a valid section letter such as I or Section I.', 'error');
+      return;
+    }
+    if (duplicateTargetSection) {
+      addToast(
+        'Duplicate Section',
+        `Section ${cleanName} already exists in Semester ${newSectionSemester} (${duplicateTargetSection.code}).`,
+        'error'
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const cleanName = newSectionName.replace(/^Section\s*/i, '').trim().toUpperCase();
       const semNum = Number(newSectionSemester);
-      const codeToUse = (newSectionCode || `CSE-${cleanName}-S${semNum}`).toUpperCase().trim();
+      const codeToUse = `CSE-${cleanName}-S${semNum}`;
       const capNum = Number(newSectionCapacity) || 90;
 
       await masterDataApi.createSection({
@@ -205,9 +257,10 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
           <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => {
-                setNewSectionName('E');
+                const nextLetter = getNextAvailableSectionLetter(activeSemester);
+                setNewSectionName(nextLetter);
                 setNewSectionSemester(activeSemester);
-                setNewSectionCode(`CSE-E-S${activeSemester}`);
+                setNewSectionCode(`CSE-${nextLetter}-S${activeSemester}`);
                 setNewSectionCapacity(60);
                 setIsProvisioning(true);
               }}
@@ -264,13 +317,18 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
                   onChange={(e) => {
                     const val = e.target.value;
                     setNewSectionName(val);
-                    const clean = val.replace(/^Section\s*/i, '').trim().toUpperCase();
+                    const clean = extractSectionToken(val);
                     setNewSectionCode(`CSE-${clean || 'X'}-S${newSectionSemester}`);
                   }}
-                  placeholder="e.g. E (for Section E)"
+                  placeholder="e.g. I or Section I"
                   required
                   className="w-full px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs text-slate-800 font-bold focus:outline-none uppercase"
                 />
+                {newSectionToken && (
+                  <p className="text-[11px] text-slate-500 font-semibold mt-1 mb-0">
+                    Saved Name: <span className="text-slate-800">Section {newSectionToken}</span>
+                  </p>
+                )}
               </div>
 
               {/* Semester */}
@@ -283,7 +341,7 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
                   onChange={(e) => {
                     const sem = Number(e.target.value);
                     setNewSectionSemester(sem);
-                    const clean = newSectionName.replace(/^Section\s*/i, '').trim().toUpperCase();
+                    const clean = extractSectionToken(newSectionName);
                     setNewSectionCode(`CSE-${clean || 'X'}-S${sem}`);
                   }}
                   className="w-full px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs text-slate-800 font-bold focus:outline-none"
@@ -304,11 +362,14 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
                 <input
                   type="text"
                   value={newSectionCode}
-                  onChange={(e) => setNewSectionCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. CSE-E-S5"
+                  readOnly
+                  placeholder="e.g. CSE-I-S5"
                   required
-                  className="w-full px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs font-mono font-bold text-slate-800 uppercase focus:outline-none"
+                  className="w-full px-3 py-2 rounded-xl border border-blue-200 bg-slate-50 text-xs font-mono font-bold text-slate-700 uppercase focus:outline-none"
                 />
+                <p className="text-[11px] text-slate-500 font-medium mt-1 mb-0">
+                  Auto-matched to existing section format
+                </p>
               </div>
 
               {/* Section Capacity */}
@@ -329,6 +390,15 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
               </div>
             </div>
 
+            {duplicateTargetSection && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>
+                  Section {newSectionToken} already exists in Semester {newSectionSemester} ({duplicateTargetSection.code}). Pick a different section letter.
+                </span>
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-1">
               <span className="text-[11px] text-blue-700 font-medium">
                 Both HOD and Admin permissions are enabled to set and adjust student capacity.
@@ -343,7 +413,7 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || Boolean(duplicateTargetSection)}
                   className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
                   {submitting ? (
@@ -442,9 +512,10 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
               </p>
               <button
                 onClick={() => {
-                  setNewSectionName('A');
+                  const nextLetter = getNextAvailableSectionLetter(activeSemester);
+                  setNewSectionName(nextLetter);
                   setNewSectionSemester(activeSemester);
-                  setNewSectionCode(`CSE-A-S${activeSemester}`);
+                  setNewSectionCode(`CSE-${nextLetter}-S${activeSemester}`);
                   setNewSectionCapacity(60);
                   setIsProvisioning(true);
                 }}
@@ -548,22 +619,22 @@ export default function ClassesCurriculumModal({ onClose, onUpdated }) {
                         <Trash2 size={15} />
                       </button>
 
-                      {/* Promote & Demote controls matching Screen 25.png */}
+                      {/* Whole-semester Promote & Demote controls */}
                       <button
                         type="button"
                         disabled={sec.semester <= 1}
-                        onClick={() => setMoveTarget({ section: sec, direction: 'prev' })}
+                        onClick={() => setMoveTarget({ section: sec, semester: sec.semester, direction: 'prev' })}
                         className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold disabled:opacity-40 cursor-pointer transition-colors shadow-2xs"
-                        title={sec.semester <= 1 ? 'Min semester' : `Demote to Semester ${sec.semester - 1}`}
+                        title={sec.semester <= 1 ? 'Min semester' : `Demote entire Semester ${sec.semester} to Semester ${sec.semester - 1}`}
                       >
                         ◀ Sem {sec.semester - 1}
                       </button>
                       <button
                         type="button"
                         disabled={sec.semester >= 8}
-                        onClick={() => setMoveTarget({ section: sec, direction: 'next' })}
+                        onClick={() => setMoveTarget({ section: sec, semester: sec.semester, direction: 'next' })}
                         className="hod-btn-promote px-3.5 py-1.5 rounded-xl text-white text-xs font-bold disabled:opacity-40 cursor-pointer transition-colors shadow-xs"
-                        title={sec.semester >= 8 ? 'Max semester' : `Promote to Semester ${sec.semester + 1}`}
+                        title={sec.semester >= 8 ? 'Max semester' : `Promote entire Semester ${sec.semester} to Semester ${sec.semester + 1}`}
                       >
                         Sem {sec.semester + 1} ▶
                       </button>

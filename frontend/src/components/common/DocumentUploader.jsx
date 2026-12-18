@@ -55,7 +55,7 @@ export default function DocumentUploader({
     setUploading(true);
 
     try {
-      // Direct reliable backend upload to ImageKit storage
+      // Direct reliable backend upload (ImageKit primary + Cloudinary backup/failover)
       const res = await uploadApi.uploadFile(file);
       const data = res?.data || res;
       if (data?.fileId) {
@@ -66,6 +66,11 @@ export default function DocumentUploader({
           name: data.name || file.name,
           mimeType: data.mimeType || file.type,
           size: data.size || file.size,
+          storageProvider: data.storageProvider || 'imagekit',
+          backupProvider: data.backupProvider || '',
+          backupFileId: data.backupFileId || '',
+          backupFilePath: data.backupFilePath || '',
+          backupUrl: data.backupUrl || '',
         });
       } else {
         throw new Error('Upload response missing fileId');

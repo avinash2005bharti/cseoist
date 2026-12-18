@@ -8,6 +8,15 @@ export const attachmentSchema = new mongoose.Schema(
     name: { type: String, required: true },
     mimeType: { type: String, required: true },
     size: { type: Number, required: true },
+    storageProvider: {
+      type: String,
+      enum: ['imagekit', 'cloudinary', 'local'],
+      default: 'imagekit',
+    },
+    backupProvider: { type: String, default: '' },
+    backupFileId: { type: String, default: '' },
+    backupFilePath: { type: String, default: '' },
+    backupUrl: { type: String, default: '' },
     uploadedAt: { type: Date, default: Date.now },
   },
   { _id: false }

@@ -3,6 +3,7 @@ import Student from '../../models/Student.js';
 import Teacher from '../../models/Teacher.js';
 import Section from '../../models/Section.js';
 import Department from '../../models/Department.js';
+import { createUniqueSectionInSemester, getSectionLetter } from './sectionProgression.service.js';
 import MentorGroup from '../../models/MentorGroup.js';
 import HodAppointment from '../../models/HodAppointment.js';
 import AuditLog from '../../models/AuditLog.js';
@@ -178,19 +179,18 @@ export const createUser = async (data) => {
     }
 
     if (!sec) {
-      let codeToUse = `CSE-${cleanSectionName}`;
-      const codeConflict = await Section.findOne({ code: codeToUse });
-      if (codeConflict && codeConflict.semester !== semNumber) {
-        codeToUse = `CSE-${cleanSectionName}-S${semNumber}`;
-      }
-      sec = await Section.create({
-        name: `Section ${cleanSectionName}`,
-        code: codeToUse,
-        department: dept._id,
+      const letter = getSectionLetter(cleanSectionName) || cleanSectionName;
+      const { section: uniqueSec } = await createUniqueSectionInSemester({
+        departmentId: dept._id,
+        departmentCode: dept.code || 'CSE',
         year: yearNumber,
         semester: semNumber,
+        name: `Section ${letter}`,
+        code: `${(dept.code || 'CSE').toUpperCase()}-${letter}-S${semNumber}`,
         academicYear: data.academicYear || '2026-27',
+        throwOnDuplicate: false,
       });
+      sec = uniqueSec;
     }
 
     const enrollNo = (data.enrollmentNumber || data.enrollmentNo || studentRoll).trim().toUpperCase();

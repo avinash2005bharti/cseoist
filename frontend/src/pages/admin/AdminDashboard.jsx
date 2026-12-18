@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useERP } from '../../context/ERPContext.jsx';
 import { dashboardApi, leaveApi, masterDataApi, settingsApi } from '../../api';
+import MoveSemesterModal from '../../components/modals/MoveSemesterModal.jsx';
 import {
   StatCard,
   Card,
@@ -39,11 +40,12 @@ import {
   Zap,
   Power,
   PowerOff,
+  Wrench,
 } from 'lucide-react';
 import CreateUserModal from '../../components/modals/CreateUserModal.jsx';
 
 export default function AdminDashboard() {
-  const { openModal, addToast } = useERP();
+  const { openModal, addToast, maintenanceMode, setMaintenanceMode } = useERP();
   const navigate = useNavigate();
 
   const [summary, setSummary] = useState(null);
@@ -72,6 +74,7 @@ export default function AdminDashboard() {
     mode: 'RESTRICTED_WINDOW',
   });
   const [togglingWindow, setTogglingWindow] = useState(false);
+  const [togglingMaintenance, setTogglingMaintenance] = useState(false);
 
   const handleOpenCreateModal = (role = 'STUDENT') => {
     setCreateModalRole(role);
@@ -81,7 +84,7 @@ export default function AdminDashboard() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [sumRes, leavesRes, usersRes, studentsRes, teachersRes, sectionsRes] = await Promise.all([
+      const [sumRes, leavesRes, usersRes, studentsRes, teachersRes, sectionsRes, , maintRes] = await Promise.all([
         dashboardApi.getSummary().catch(() => ({ data: {} })),
         leaveApi.getAdminQueue().catch(() => ({ data: [] })),
         masterDataApi.getUsers({ limit: 10, page: 1 }).catch(() => ({ data: [] })),
@@ -89,7 +92,12 @@ export default function AdminDashboard() {
         masterDataApi.getTeachers({ limit: 10, page: 1 }).catch(() => ({ data: [] })),
         masterDataApi.getSections().catch(() => ({ data: [] })),
         settingsApi.getConsiderationWindow().catch(() => ({ data: {} })),
+        settingsApi.getMaintenanceMode().catch(() => null),
       ]);
+
+      if (maintRes?.data && typeof maintRes.data.enabled === 'boolean') {
+        setMaintenanceMode(maintRes.data);
+      }
 
       const sumData = sumRes?.data || {};
       setSummary(sumData);
@@ -169,6 +177,30 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleToggleMaintenanceMode = async () => {
+    setTogglingMaintenance(true);
+    const nextEnabled = !maintenanceMode?.enabled;
+    try {
+      const res = await settingsApi.setMaintenanceMode(nextEnabled);
+      const data = res?.data || res;
+      if (data && typeof data.enabled === 'boolean') {
+        setMaintenanceMode(data);
+        window.dispatchEvent(new CustomEvent('campusflow_maintenance_changed', { detail: data }));
+      }
+      addToast(
+        nextEnabled ? 'Maintenance Mode Enabled' : 'Maintenance Mode Disabled',
+        nextEnabled
+          ? 'All Student, Teacher, TG, and HOD dashboards now display the maintenance notice until you turn it off.'
+          : 'Maintenance mode turned off. Normal portal access is restored for all users.',
+        nextEnabled ? 'warning' : 'success'
+      );
+    } catch (err) {
+      addToast('Update Failed', err.message || 'Could not update maintenance mode setting', 'danger');
+    } finally {
+      setTogglingMaintenance(false);
+    }
+  };
+
   useEffect(() => {
     fetchData();
 
@@ -223,22 +255,15 @@ export default function AdminDashboard() {
     );
   });
 
-  const handleQuickMoveSemester = async (sec, direction) => {
-    try {
-      const res = await masterDataApi.moveSectionSemester(sec._id, direction);
-      addToast({
-        type: 'success',
-        title: 'Section Semester Updated',
-        message: res?.data?.message || `Section ${sec.code} moved successfully.`,
-      });
-      fetchData();
-    } catch (err) {
-      addToast({
-        type: 'danger',
-        title: 'Move Semester Failed',
-        message: err.response?.data?.message || err.message,
-      });
-    }
+  const [semesterMoveTarget, setSemesterMoveTarget] = useState(null);
+
+  const handleQuickMoveSemester = (sec, direction) => {
+    setSemesterMoveTarget({
+      section: sec,
+      semester: sec.semester,
+      departmentId: sec.department?._id || sec.department || null,
+      direction,
+    });
   };
 
   return (
@@ -257,6 +282,35 @@ export default function AdminDashboard() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            disabled={togglingMaintenance}
+            onClick={handleToggleMaintenanceMode}
+            title={
+              maintenanceMode?.enabled
+                ? 'Click to turn OFF Maintenance Mode and restore user dashboards'
+                : 'Click to turn ON Maintenance Mode across all user dashboards'
+            }
+            className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-50 border ${
+              maintenanceMode?.enabled
+                ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+            }`}
+          >
+            {togglingMaintenance ? (
+              <RefreshCw size={14} className="animate-spin" />
+            ) : (
+              <Wrench size={14} />
+            )}
+            <span>
+              {togglingMaintenance
+                ? 'Updating...'
+                : maintenanceMode?.enabled
+                ? 'Maintenance Mode: ON'
+                : 'Maintenance Mode: OFF'}
+            </span>
+          </button>
+
           <Button
             variant="primary"
             onClick={() => handleOpenCreateModal('STUDENT')}
@@ -303,6 +357,32 @@ export default function AdminDashboard() {
           </Button>
         </div>
       </div>
+
+      {maintenanceMode?.enabled && (
+        <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+              <AlertTriangle size={18} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-black text-rose-900 m-0">
+                Maintenance Mode is Currently Active
+              </p>
+              <p className="text-xs text-rose-700 font-medium m-0 mt-0.5">
+                All non-admin dashboards (Student, Teacher, TG & HOD) are showing the maintenance message until you turn it off.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={togglingMaintenance}
+            onClick={handleToggleMaintenanceMode}
+            className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            {togglingMaintenance ? 'Turning OFF...' : 'Turn OFF Maintenance Mode'}
+          </button>
+        </div>
+      )}
 
       {/* Admin Feature Testing Control: Consideration Time Limit On/Off */}
       <div className="rounded-2xl border p-4 bg-white shadow-2xs transition-all flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1229,6 +1309,21 @@ export default function AdminDashboard() {
           availableSections={sections}
           onClose={() => setShowCreateModal(false)}
           onSuccess={() => {
+            fetchData();
+          }}
+        />
+      )}
+
+      {/* WHOLE-SEMESTER PROGRESSION MODAL */}
+      {semesterMoveTarget && (
+        <MoveSemesterModal
+          section={semesterMoveTarget.section}
+          semester={semesterMoveTarget.semester}
+          departmentId={semesterMoveTarget.departmentId}
+          direction={semesterMoveTarget.direction}
+          onClose={() => setSemesterMoveTarget(null)}
+          onSuccess={() => {
+            setSemesterMoveTarget(null);
             fetchData();
           }}
         />

@@ -53,6 +53,13 @@ export const emitQueueChanged = (scope, kind) => {
   }
 };
 
+export const emitMaintenanceModeChanged = (payload) => {
+  const io = getIO();
+  if (io) {
+    io.emit('maintenance_mode_changed', payload);
+  }
+};
+
 export default {
   emitToUser,
   emitToRole,
@@ -60,4 +67,5 @@ export default {
   emitNotification,
   emitRequestUpdated,
   emitQueueChanged,
+  emitMaintenanceModeChanged,
 };

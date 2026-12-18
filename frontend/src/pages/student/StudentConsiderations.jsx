@@ -15,6 +15,7 @@ import {
   TableCell,
   EmptyState,
   PaginationControls,
+  InlineLoadingLogo,
 } from '../../components/common';
 import { FileText, Plus, Eye, Ban, Calendar, Clock, AlertCircle, Users, CheckCircle2, Sparkles } from 'lucide-react';
 import WorkflowTimeline from '../../components/WorkflowTimeline.jsx';
@@ -205,7 +206,7 @@ export default function StudentConsiderations() {
               </div>
             )}
             {loading ? (
-              <div className="p-8 text-center text-sm text-muted-foreground">Loading applications...</div>
+              <InlineLoadingLogo label="Loading applications..." />
             ) : requests.length === 0 ? (
               <EmptyState
                 title="No Attendance Consideration Applications Found"

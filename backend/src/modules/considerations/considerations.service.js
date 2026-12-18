@@ -56,10 +56,10 @@ export const rejectOverdueConsiderations = async (today = getTodayIST(), now = n
 };
 
 export const resolveStudentTG = async (student) => {
-  // 1. If student already has a mentor group, ensure it matches their section
+  // 1. If student already has a mentor group, ensure it is active, non-historical, and matches their section
   if (student.mentorGroup) {
     const group = await MentorGroup.findById(student.mentorGroup);
-    if (group && group.isActive) {
+    if (group && group.isActive && !group.isHistorical) {
       const matchesSection = !group.section || !student.section || group.section.toString() === student.section.toString();
       if (matchesSection) {
         return group.tg;
@@ -67,20 +67,13 @@ export const resolveStudentTG = async (student) => {
     }
   }
 
-  // 2. Find active MentorGroup specifically assigned to student's section
+  // 2. Find currently active non-historical MentorGroup specifically assigned to student's section
   if (student.section) {
-    let sectionGroup = await MentorGroup.findOne({
+    const sectionGroup = await MentorGroup.findOne({
       section: student.section,
       isActive: true,
+      isHistorical: { $ne: true },
     });
-
-    if (!sectionGroup) {
-      sectionGroup = await MentorGroup.findOne({ section: student.section });
-      if (sectionGroup) {
-        sectionGroup.isActive = true;
-        await sectionGroup.save();
-      }
-    }
 
     if (sectionGroup) {
       student.mentorGroup = sectionGroup._id;

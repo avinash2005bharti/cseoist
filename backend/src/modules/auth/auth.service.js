@@ -9,6 +9,7 @@ import MentorGroup from '../../models/MentorGroup.js';
 import RefreshToken from '../../models/RefreshToken.js';
 import Department from '../../models/Department.js';
 import Section from '../../models/Section.js';
+import { createUniqueSectionInSemester, getSectionLetter } from '../users/sectionProgression.service.js';
 import Otp from '../../models/Otp.js';
 import { sendOtpEmail } from '../../utils/sendEmail.js';
 
@@ -554,20 +555,17 @@ export const registerStudent = async ({
   }
 
   if (!sec) {
-    const letterMatch = (section || 'A').match(/([A-H])$/i);
-    const letter = letterMatch ? letterMatch[1].toUpperCase() : 'A';
-    let codeToUse = `CSE-${letter}-S${semNum}`;
-    const codeConflict = await Section.findOne({ code: codeToUse });
-    if (codeConflict) {
-      codeToUse = `CSE-${letter}-S${semNum}-${Date.now().toString().slice(-4)}`;
-    }
-    sec = await Section.create({
-      department: dept._id,
+    const letter = getSectionLetter(section || 'A') || 'A';
+    const { section: resolved } = await createUniqueSectionInSemester({
+      departmentId: dept._id,
+      departmentCode: dept.code || 'CSE',
       year: yrNum,
       semester: semNum,
       name: `Section ${letter}`,
-      code: codeToUse,
+      code: `${(dept.code || 'CSE').toUpperCase()}-${letter}-S${semNum}`,
+      throwOnDuplicate: false,
     });
+    sec = resolved;
   }
 
   const passwordHash = await User.hashPassword(password || 'Password@123');
@@ -597,11 +595,18 @@ export const registerStudent = async ({
     enrollmentYear: parsedEnrollYear,
   });
 
-  // Auto-assign to active MentorGroup based strictly on student's Section
+  // Auto-assign to active non-historical MentorGroup based strictly on student's Section
   try {
-    let assignedGroup = await MentorGroup.findOne({ section: sec._id, isActive: true });
+    let assignedGroup = await MentorGroup.findOne({
+      section: sec._id,
+      isActive: true,
+      isHistorical: { $ne: true },
+    });
     if (!assignedGroup) {
-      assignedGroup = await MentorGroup.findOne({ section: sec._id });
+      assignedGroup = await MentorGroup.findOne({
+        section: sec._id,
+        isHistorical: { $ne: true },
+      });
       if (assignedGroup) {
         assignedGroup.isActive = true;
         await assignedGroup.save();

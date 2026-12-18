@@ -1,36 +1,106 @@
 import env from './env.js';
 
 // Helper to normalize origin string (trim and strip trailing slash)
-const normalizeOrigin = (url) => (url ? url.trim().replace(/\/+$/, '') : '');
+export const normalizeOrigin = (url) => {
+  if (!url) return '';
+  const trimmed = String(url).trim().replace(/\/+$/, '');
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed;
+  }
+};
+
+// Trusted PaaS hosting suffixes so primary & backup frontend deployments work
+// seamlessly without redeploying backend env vars (unless CORS_STRICT=true).
+const DEFAULT_HOSTING_ORIGIN_PATTERNS = [
+  'https://*.vercel.app',
+  'https://*.netlify.app',
+  'https://*.onrender.com',
+  'https://*.pages.dev',
+  'https://*.up.railway.app',
+  'https://*.fly.dev',
+  'https://*.github.io',
+  'https://*.web.app',
+  'https://*.firebaseapp.com',
+];
+
+const wildcardToRegex = (pattern) => {
+  const escaped = pattern
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '[^/]+');
+  return new RegExp(`^${escaped}$`, 'i');
+};
+
+export const splitOrigins = (raw) =>
+  String(raw || '')
+    .split(/\s*\|\|\s*|\s*,\s*/)
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
 
 /**
- * Build dynamic list of allowed origins from .env configuration
+ * Build dynamic list of allowed origins & wildcard patterns from .env configuration
  */
-const getAllowedOrigins = () => {
-  const origins = new Set();
+export const getAllowedOrigins = () => {
+  const exactOrigins = new Set();
+  const patternMatchers = [];
 
-  // 1. Primary Client URL from .env
-  if (env.CLIENT_URL) {
-    origins.add(normalizeOrigin(env.CLIENT_URL));
-  }
+  const registerOriginEntry = (entry) => {
+    if (!entry) return;
+    if (entry === '*') {
+      exactOrigins.add('*');
+      return;
+    }
+    if (entry.includes('*')) {
+      patternMatchers.push(wildcardToRegex(entry));
+      return;
+    }
+    exactOrigins.add(normalizeOrigin(entry));
+  };
 
-  // 2. Comma-separated ALLOWED_ORIGINS from .env
-  if (env.ALLOWED_ORIGINS) {
-    env.ALLOWED_ORIGINS.split(',')
-      .map(normalizeOrigin)
-      .filter(Boolean)
-      .forEach((o) => origins.add(o));
-  }
+  // 1. Primary & Backup Client URLs (each supports comma-separated values)
+  splitOrigins(env.CLIENT_URL).forEach(registerOriginEntry);
+  splitOrigins(env.BACKUP_CLIENT_URL).forEach(registerOriginEntry);
 
-  // 3. Fallback defaults for local development only
+  // 2. Comma-separated ALLOWED_ORIGINS from .env (supports exact URLs & wildcards)
+  splitOrigins(env.ALLOWED_ORIGINS).forEach(registerOriginEntry);
+
+  // 3. Fallback defaults for local development
   if (env.NODE_ENV === 'development') {
-    origins.add('http://localhost:5173');
-    origins.add('http://localhost:3000');
-    origins.add('http://127.0.0.1:5173');
-    origins.add('http://127.0.0.1:3000');
+    exactOrigins.add('http://localhost:5173');
+    exactOrigins.add('http://localhost:3000');
+    exactOrigins.add('http://127.0.0.1:5173');
+    exactOrigins.add('http://127.0.0.1:3000');
   }
 
-  return origins;
+  // 4. Allow standard HTTPS hosting deployments unless CORS_STRICT=true
+  if (!env.CORS_STRICT) {
+    DEFAULT_HOSTING_ORIGIN_PATTERNS.forEach(registerOriginEntry);
+  }
+
+  return { exactOrigins, patternMatchers };
+};
+
+export const isOriginAllowed = (origin) => {
+  if (!origin) return true;
+  if (env.CORS_ALLOW_ALL) return true;
+
+  const { exactOrigins, patternMatchers } = getAllowedOrigins();
+  const reqOrigin = normalizeOrigin(origin);
+
+  if (exactOrigins.has('*') || exactOrigins.has(reqOrigin)) {
+    return true;
+  }
+
+  if (patternMatchers.some((regex) => regex.test(reqOrigin))) {
+    return true;
+  }
+
+  if (env.NODE_ENV === 'development' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin)) {
+    return true;
+  }
+
+  return false;
 };
 
 export const corsOptions = {
@@ -38,21 +108,7 @@ export const corsOptions = {
     // Allow non-browser requests (mobile apps, curl, Postman, server-to-server)
     if (!origin) return callback(null, true);
 
-    const allowedOrigins = getAllowedOrigins();
-    const reqOrigin = normalizeOrigin(origin);
-
-    // If wildcard '*' is explicitly specified in .env ALLOWED_ORIGINS
-    if (allowedOrigins.has('*')) {
-      return callback(null, true);
-    }
-
-    // Direct match against .env configured origins
-    if (allowedOrigins.has(reqOrigin)) {
-      return callback(null, true);
-    }
-
-    // In development mode, allow any localhost/127.0.0.1 port
-    if (env.NODE_ENV === 'development' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+    if (isOriginAllowed(origin)) {
       return callback(null, true);
     }
 

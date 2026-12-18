@@ -3,9 +3,13 @@ import AuditLog from '../../models/AuditLog.js';
 import MentorGroup from '../../models/MentorGroup.js';
 import ApiError from '../../utils/ApiError.js';
 import { isWithinConsiderationWindow } from '../../utils/dates.js';
+import { emitMaintenanceModeChanged } from '../../sockets/emitters.js';
 
 const ACADEMIC_YEAR_KEY = 'CURRENT_ACADEMIC_YEAR';
 const DEFAULT_ACADEMIC_YEAR = '2026-27';
+const MAINTENANCE_MODE_KEY = 'MAINTENANCE_MODE_ENABLED';
+const DEFAULT_MAINTENANCE_MESSAGE =
+  'CampusFlow Lite is currently undergoing scheduled maintenance. Please check back shortly once the administrator restores access.';
 
 export const getAcademicYearSetting = async () => {
   const setting = await SystemSetting.findOne({ key: ACADEMIC_YEAR_KEY }).select('value updatedAt updatedBy');
@@ -32,7 +36,10 @@ export const setAcademicYearSetting = async (user, academicYear) => {
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
-  await MentorGroup.updateMany({}, { $set: { academicYear: normalizedYear } });
+  await MentorGroup.updateMany(
+    { isActive: true, isHistorical: { $ne: true } },
+    { $set: { academicYear: normalizedYear } }
+  );
   await AuditLog.create({
     actor: user._id,
     action: 'UPDATE_ACADEMIC_YEAR',
@@ -107,9 +114,76 @@ export const setConsiderationWindowSetting = async (user, enabled) => {
   };
 };
 
+export const getMaintenanceModeSetting = async () => {
+  const setting = await SystemSetting.findOne({ key: MAINTENANCE_MODE_KEY }).populate(
+    'updatedBy',
+    'name email role'
+  );
+
+  const rawValue = setting?.value;
+  const enabled =
+    rawValue && typeof rawValue === 'object' ? Boolean(rawValue.enabled) : Boolean(rawValue);
+  const message =
+    rawValue && typeof rawValue === 'object' && typeof rawValue.message === 'string' && rawValue.message.trim()
+      ? rawValue.message.trim()
+      : DEFAULT_MAINTENANCE_MESSAGE;
+
+  return {
+    enabled,
+    message,
+    updatedAt: setting?.updatedAt || null,
+    updatedBy: setting?.updatedBy || null,
+  };
+};
+
+export const setMaintenanceModeSetting = async (user, enabled, customMessage = '') => {
+  const isEnabled = Boolean(enabled);
+  const now = new Date();
+  const resolvedMessage =
+    typeof customMessage === 'string' && customMessage.trim()
+      ? customMessage.trim()
+      : DEFAULT_MAINTENANCE_MESSAGE;
+
+  const setting = await SystemSetting.findOneAndUpdate(
+    { key: MAINTENANCE_MODE_KEY },
+    {
+      key: MAINTENANCE_MODE_KEY,
+      value: { enabled: isEnabled, message: resolvedMessage },
+      description: 'Portal-wide maintenance mode toggle controlled by Administrator',
+      updatedBy: user._id,
+      updatedAt: now,
+    },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+  ).populate('updatedBy', 'name email role');
+
+  await AuditLog.create({
+    actor: user._id,
+    action: `TOGGLE_MAINTENANCE_MODE_${isEnabled ? 'ON' : 'OFF'}`,
+    entityType: 'SystemSetting',
+    entityId: setting._id,
+    after: {
+      key: MAINTENANCE_MODE_KEY,
+      enabled: isEnabled,
+      message: resolvedMessage,
+    },
+  });
+
+  const payload = {
+    enabled: isEnabled,
+    message: resolvedMessage,
+    updatedAt: setting.updatedAt,
+    updatedBy: setting.updatedBy,
+  };
+
+  emitMaintenanceModeChanged(payload);
+  return payload;
+};
+
 export default {
   getAcademicYearSetting,
   setAcademicYearSetting,
   getConsiderationWindowSetting,
   setConsiderationWindowSetting,
+  getMaintenanceModeSetting,
+  setMaintenanceModeSetting,
 };
