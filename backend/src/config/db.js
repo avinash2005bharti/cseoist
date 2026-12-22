@@ -23,7 +23,13 @@ export const connectDB = async () => {
   let lastError;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
-      const conn = await mongoose.connect(mongoUri);
+      const conn = await mongoose.connect(mongoUri, {
+        maxPoolSize: 20,
+        minPoolSize: 2,
+        serverSelectionTimeoutMS: 5000,
+        socketTimeoutMS: 30000,
+        compressors: ['zlib'],
+      });
       console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
       return conn;
     } catch (error) {

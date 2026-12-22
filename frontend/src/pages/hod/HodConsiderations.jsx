@@ -181,18 +181,30 @@ export default function HodConsiderations() {
 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   // Per-card sanctioned periods stepper state: { [itemId]: count }
   const [sanctionedPeriods, setSanctionedPeriods] = useState({});
 
   const fetchData = async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const [consRes, leavesRes, secRes] = await Promise.allSettled([
         considerationApi.getHODQueue({ all: true }),
         leaveApi.getHODQueue({ all: true }),
         masterDataApi.getSections(),
       ]);
+
+      const consFailed = consRes.status === 'rejected';
+      const leavesFailed = leavesRes.status === 'rejected';
+      if (consFailed || leavesFailed) {
+        const errMsg =
+          (consFailed && consRes.reason?.message) ||
+          (leavesFailed && leavesRes.reason?.message) ||
+          'Failed to load considerations or leave applications.';
+        setLoadError(errMsg);
+      }
 
       const consData = consRes.status === 'fulfilled' ? consRes.value?.data || [] : [];
       const leavesData = leavesRes.status === 'fulfilled' ? leavesRes.value?.data || [] : [];
@@ -783,12 +795,36 @@ export default function HodConsiderations() {
       </div>
 
       {/* Application Cards (Screen 21 Desktop & Screen 22 Mobile) */}
-      {sortedFilteredItems.length === 0 ? (
+      {loadError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 my-2">
+          <div className="flex items-center gap-2.5 text-rose-800 text-xs font-semibold">
+            <AlertCircle size={18} className="text-rose-600 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchData}
+            className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer self-start sm:self-auto"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {loading && items.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center flex flex-col items-center justify-center my-2 shadow-2xs gap-3">
+          <div className="w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
+          <p className="text-xs font-bold text-slate-500 m-0">Loading applications...</p>
+        </div>
+      ) : sortedFilteredItems.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center flex flex-col items-center justify-center my-2 shadow-2xs">
           <FileText size={40} className="text-slate-300 mb-3" />
-          <h3 className="text-base font-extrabold text-slate-800 m-0">No Requests Found</h3>
+          <h3 className="text-base font-extrabold text-slate-800 m-0">
+            {loadError ? 'Unable to Load Applications' : 'No Requests Found'}
+          </h3>
           <p className="text-xs text-slate-500 mt-1 max-w-sm m-0">
-            There are no consideration or leave requests matching the active filters.
+            {loadError
+              ? 'Please click Retry above to reload data from the server.'
+              : 'There are no consideration or leave requests matching the active filters.'}
           </p>
         </div>
       ) : (

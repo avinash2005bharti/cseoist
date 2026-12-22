@@ -27,6 +27,8 @@ export const initSocketServer = (httpServer) => {
   const io = new Server(httpServer, {
     cors: corsOptions,
     pingTimeout: 30000,
+    transports: ['websocket', 'polling'],
+    perMessageDeflate: false,
   });
 
   // JWT handshake authentication

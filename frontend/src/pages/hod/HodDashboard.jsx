@@ -285,15 +285,41 @@ export default function HodDashboard() {
     }
   };
 
-  const getSectionStudentCount = (section) => {
-    const sectionLetter = getSectionLetter(section);
-    const sectionCounts = summary?.sectionStudentCounts || [];
+  const [hoveredSem, setHoveredSem] = useState(null);
+
+  const sectionCounts = summary?.sectionStudentCounts || [];
+  const rawFilteredSections = sections.filter((section) => {
+    if (isAllSemesters) return true;
+    return Number(section.semester) === Number(selectedSemNumber);
+  });
+
+  // Track which (semester:letter) groups already have a section directly owning student records,
+  // so an empty duplicate section never mirrors another section's student count.
+  const directOccupiedKeys = new Set();
+  const directCountBySectionId = new Map();
+  rawFilteredSections.forEach((section) => {
     const directMatch = sectionCounts.find(
       (entry) =>
         String(entry._id.section) === String(section._id) &&
         Number(entry._id.semester) === Number(section.semester)
     );
-    if (directMatch) return directMatch.count;
+    if (directMatch) {
+      directCountBySectionId.set(String(section._id), directMatch.count || 0);
+      if ((directMatch.count || 0) > 0) {
+        const letter = getSectionLetter(section);
+        if (letter) directOccupiedKeys.add(`${section.semester}:${letter}`);
+      }
+    }
+  });
+
+  const getSectionStudentCount = (section) => {
+    const directCount = directCountBySectionId.get(String(section._id));
+    if (directCount !== undefined) return directCount;
+
+    const sectionLetter = getSectionLetter(section);
+    if (sectionLetter && directOccupiedKeys.has(`${section.semester}:${sectionLetter}`)) {
+      return 0;
+    }
 
     return sectionCounts
       .filter((entry) =>
@@ -303,14 +329,37 @@ export default function HodDashboard() {
       .reduce((count, entry) => count + entry.count, 0);
   };
 
-  const [hoveredSem, setHoveredSem] = useState(null);
+  const scoreSectionCard = (section) => {
+    let score = 0;
+    if ((section.studentCount || 0) > 0) score += 100;
+    if (section.activeMentorGroup) score += 20;
+    if (/-S(?:EM)?\d+$/i.test(section.code || '') && !/YEAR/i.test(section.code || '')) score += 10;
+    if (/^Section\s+[A-Z]$/i.test(section.name || '')) score += 5;
+    return score;
+  };
 
-  const visibleSections = sections
-    .filter((section) => {
-      if (isAllSemesters) return true;
-      return Number(section.semester) === Number(selectedSemNumber);
-    })
-    .map((section) => ({ ...section, studentCount: getSectionStudentCount(section) }));
+  const dedupedVisibleMap = new Map();
+  rawFilteredSections
+    .map((section) => ({ ...section, studentCount: getSectionStudentCount(section) }))
+    .forEach((section) => {
+      const letter = getSectionLetter(section) || section.code || String(section._id);
+      const dedupKey = `${section.semester}:${letter}`;
+      const existing = dedupedVisibleMap.get(dedupKey);
+      if (!existing) {
+        dedupedVisibleMap.set(dedupKey, section);
+      } else {
+        const preferred = scoreSectionCard(section) >= scoreSectionCard(existing) ? section : existing;
+        const secondary = preferred === section ? existing : section;
+        dedupedVisibleMap.set(dedupKey, {
+          ...preferred,
+          studentCount:
+            (preferred.studentCount || 0) +
+            (directCountBySectionId.has(String(secondary._id)) ? (secondary.studentCount || 0) : 0),
+        });
+      }
+    });
+
+  const visibleSections = Array.from(dedupedVisibleMap.values());
 
   const visibleSectionKeys = new Set(
     visibleSections.map((section) => `${section.semester}:${getSectionLetter(section)}`)

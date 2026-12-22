@@ -50,8 +50,8 @@ export default function TgRequests() {
   const fetchPendingCounts = async () => {
     try {
       const [consRes, leavesRes] = await Promise.allSettled([
-        considerationApi.getTGQueue({ status: 'PENDING' }),
-        leaveApi.getTGQueue({ status: 'PENDING' }),
+        considerationApi.getTGQueue({ status: 'PENDING', limit: 1 }),
+        leaveApi.getTGQueue({ status: 'PENDING', limit: 1 }),
       ]);
       if (consRes.status === 'fulfilled') {
         const val = consRes.value?.data || consRes.value?.requests || consRes.value || [];

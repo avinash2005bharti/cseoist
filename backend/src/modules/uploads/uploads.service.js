@@ -277,17 +277,43 @@ export const generateSignedUrl = async (fileId, user) => {
   const lookupQuery = {
     $or: [{ 'attachments.fileId': fileId }, { 'attachments.backupFileId': fileId }],
   };
-  const [consideration, leave] = await Promise.all([
-    ConsiderationRequest.findOne(lookupQuery),
+  const studentConsiderationQuery =
+    user.role === 'STUDENT' && user.studentId
+      ? {
+          $and: [
+            lookupQuery,
+            {
+              $or: [
+                { student: user.studentId },
+                { groupMembers: user.studentId },
+                { sectionStudents: user.studentId },
+              ],
+            },
+          ],
+        }
+      : lookupQuery;
+
+  let [consideration, leave] = await Promise.all([
+    ConsiderationRequest.findOne(studentConsiderationQuery),
     LeaveApplication.findOne(lookupQuery),
   ]);
+
+  if (!consideration && user.role === 'STUDENT' && user.studentId) {
+    consideration = await ConsiderationRequest.findOne(lookupQuery);
+  }
 
   let targetAttachment = null;
   if (consideration) {
     targetAttachment = consideration.attachments?.find(
       (a) => a.fileId === fileId || a.backupFileId === fileId
     );
-    const isOwner = user.role === 'STUDENT' && consideration.student?.toString() === user.studentId;
+    const userStudentId = user.studentId?.toString();
+    const isOwner =
+      user.role === 'STUDENT' &&
+      Boolean(userStudentId) &&
+      (consideration.student?.toString() === userStudentId ||
+        (consideration.groupMembers || []).some((m) => m?.toString() === userStudentId) ||
+        (consideration.sectionStudents || []).some((s) => s?.toString() === userStudentId));
     const isAuthorizedRole =
       user.role === 'HOD' || user.role === 'ADMIN' || user.role === 'TEACHER' || Boolean(user.isTG);
 
@@ -298,7 +324,7 @@ export const generateSignedUrl = async (fileId, user) => {
     targetAttachment = leave.attachments?.find(
       (a) => a.fileId === fileId || a.backupFileId === fileId
     );
-    const isOwner = leave.applicant?.toString() === user.id;
+    const isOwner = leave.applicant?.toString() === user.id?.toString();
     const isAuthorizedRole =
       user.role === 'HOD' || user.role === 'ADMIN' || user.role === 'TEACHER' || Boolean(user.isTG);
 
@@ -312,7 +338,7 @@ export const generateSignedUrl = async (fileId, user) => {
     }
   }
 
-  if (targetAttachment?.url && /^https?:\/\//i.test(targetAttachment.url)) {
+  if (targetAttachment?.url && /^(?:https?:\/\/|data:)/i.test(targetAttachment.url)) {
     return {
       url: targetAttachment.url,
       expiresIn: null,
@@ -353,7 +379,7 @@ export const generateSignedUrl = async (fileId, user) => {
       if (cldConfigured && targetAttachment?.backupFileId && isCloudinaryFileId(targetAttachment.backupFileId)) {
         return cloudinaryService.getSignedUrl(targetAttachment.backupFileId);
       }
-      if (targetAttachment?.backupUrl && /^https?:\/\//i.test(targetAttachment.backupUrl)) {
+      if (targetAttachment?.backupUrl && /^(?:https?:\/\/|data:)/i.test(targetAttachment.backupUrl)) {
         return { url: targetAttachment.backupUrl, expiresIn: null, provider: 'backup' };
       }
       throw ikErr;

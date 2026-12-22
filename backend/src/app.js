@@ -7,6 +7,7 @@ import mongoose from 'mongoose';
 import env from './config/env.js';
 import corsOptions from './config/cors.js';
 import { extractSocketClientOrigin, getSocketConnectionSummary } from './sockets/index.js';
+import { fastApiCacheAndCompression } from './utils/fastCache.js';
 import { generalLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 
@@ -103,6 +104,7 @@ app.get('/auth/google/callback', authController.handleGoogleCallback);
 app.get('//auth/google/callback', authController.handleGoogleCallback);
 
 // API v1 Routes
+app.use('/api/v1', fastApiCacheAndCompression);
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/users', usersRoutes);
 app.use('/api/v1/sections', sectionsRoutes);

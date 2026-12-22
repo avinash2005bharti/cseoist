@@ -116,8 +116,8 @@ const backupServerUrl = backupServerUrls[0] || undefined;
 
 const BACKEND_CACHE_KEY = 'campusflow_active_backend_url';
 const BACKEND_CACHE_TTL_MS = 5 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = 12000;
-const HEALTH_PROBE_TIMEOUT_MS = 5000;
+const REQUEST_TIMEOUT_MS = 35000;
+const HEALTH_PROBE_TIMEOUT_MS = 15000;
 const HEALTH_RECHECK_COOLDOWN_MS = 15000;
 
 let activeHealthProbePromise = null;

@@ -234,6 +234,7 @@ export default function HodTgRecommendations() {
 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [sanctionedPeriods, setSanctionedPeriods] = useState({});
 
   useEffect(() => {
@@ -263,6 +264,7 @@ export default function HodTgRecommendations() {
 
   const fetchData = async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const [consRes, leavesRes, secRes] = await Promise.allSettled([
         considerationApi.getTGHistory
@@ -273,6 +275,14 @@ export default function HodTgRecommendations() {
           : leaveApi.getHODQueue({ all: true }),
         masterDataApi.getSections(),
       ]);
+
+      if (consRes.status === 'rejected' || leavesRes.status === 'rejected') {
+        const errMsg =
+          (consRes.status === 'rejected' && consRes.reason?.message) ||
+          (leavesRes.status === 'rejected' && leavesRes.reason?.message) ||
+          'Failed to load TG recommended applications.';
+        setLoadError(errMsg);
+      }
 
       const consData = consRes.status === 'fulfilled' ? consRes.value?.data || [] : [];
       const leavesData = leavesRes.status === 'fulfilled' ? leavesRes.value?.data || [] : [];
@@ -885,6 +895,21 @@ export default function HodTgRecommendations() {
       </div>
 
       {/* 3. Items List / Cards */}
+      {loadError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-rose-800 text-xs font-semibold">
+            <AlertCircle size={18} className="text-rose-600 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchData}
+            className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer self-start sm:self-auto"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {loading ? (
         <div className="flex flex-col items-center justify-center min-h-[300px] gap-3 bg-white rounded-3xl border border-slate-200 p-8 shadow-xs">
           <div className="w-9 h-9 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />

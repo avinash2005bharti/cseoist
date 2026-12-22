@@ -30,7 +30,7 @@ test('splitUrlList and buildServerCandidates parse || and quoted multi-server en
 });
 
 test('checks primary server health first and switches automatically to backup before sending requests', async () => {
-  assert.equal(apiClient.defaults.timeout, 12000);
+  assert.equal(apiClient.defaults.timeout, 35000);
   const originalAdapter = apiClient.defaults.adapter;
   const requestLog = [];
 

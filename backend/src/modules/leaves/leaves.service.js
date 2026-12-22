@@ -25,6 +25,128 @@ import { syncLeaveToSheet } from './leaves.sheet.js';
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const EXPIRED_LEAVE_STATUSES = ['PENDING', 'RECOMMENDED_BY_TG', 'APPLIED'];
 const LEAVE_EXPIRY_REMARKS = 'Automatically rejected because the leave dates passed without a final decision.';
+const OVERDUE_LEAVE_SCAN_COOLDOWN_MS = 60 * 1000;
+let lastOverdueLeaveScanAt = 0;
+
+const collectLeaveRefId = (value, set) => {
+  if (!value) return;
+  const id = value._id ? String(value._id) : String(value);
+  if (id && id !== '[object Object]') set.add(id);
+};
+
+const attachLeaveVirtuals = (leave) => {
+  const days = leave.totalDays || 1;
+  return {
+    ...leave,
+    requestedPeriods: days * 8,
+    approvedPeriods: leave.finalReview?.approvedPeriods || days * 8,
+    selectedPeriods: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8'],
+    timeFrom: '10:00 AM',
+    timeTo: '04:40 PM',
+    periodTiming:
+      days > 1
+        ? `${days} Days • Full Day (${days * 8} Lectures considered)`
+        : 'Full Day (10:00 AM – 4:40 PM • 8 Lectures)',
+  };
+};
+
+export const hydrateLeaves = async (rawLeaves = []) => {
+  if (!Array.isArray(rawLeaves) || rawLeaves.length === 0) return [];
+  const list = rawLeaves.map((doc) => (typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc }));
+
+  const studentIds = new Set();
+  const teacherIds = new Set();
+  const userIds = new Set();
+
+  for (const leave of list) {
+    collectLeaveRefId(leave.applicant, userIds);
+    collectLeaveRefId(leave.student, studentIds);
+    collectLeaveRefId(leave.teacher, teacherIds);
+    collectLeaveRefId(leave.tg, teacherIds);
+    collectLeaveRefId(leave.tgReview?.reviewedBy, userIds);
+    collectLeaveRefId(leave.finalReview?.reviewedBy, userIds);
+  }
+
+  const [students, teachers] = await Promise.all([
+    studentIds.size > 0
+      ? Student.find({ _id: { $in: [...studentIds] } })
+          .select('user section department rollNumber enrollmentNumber semester year')
+          .lean()
+      : [],
+    teacherIds.size > 0
+      ? Teacher.find({ _id: { $in: [...teacherIds] } })
+          .select('user designation employeeId department')
+          .lean()
+      : [],
+  ]);
+
+  const sectionIds = new Set();
+  const departmentIds = new Set();
+  students.forEach((s) => {
+    collectLeaveRefId(s.user, userIds);
+    collectLeaveRefId(s.section, sectionIds);
+    collectLeaveRefId(s.department, departmentIds);
+  });
+  teachers.forEach((t) => {
+    collectLeaveRefId(t.user, userIds);
+  });
+
+  const [users, sections, departments] = await Promise.all([
+    userIds.size > 0
+      ? User.find({ _id: { $in: [...userIds] } }).select('name email role phone profileImage').lean()
+      : [],
+    sectionIds.size > 0
+      ? Section.find({ _id: { $in: [...sectionIds] } }).select('name code year semester').lean()
+      : [],
+    departmentIds.size > 0
+      ? Department.find({ _id: { $in: [...departmentIds] } }).select('name code').lean()
+      : [],
+  ]);
+
+  const userMap = new Map(users.map((u) => [String(u._id), u]));
+  const sectionMap = new Map(sections.map((s) => [String(s._id), s]));
+  const deptMap = new Map(departments.map((d) => [String(d._id), d]));
+
+  const studentMap = new Map(
+    students.map((s) => [
+      String(s._id),
+      {
+        ...s,
+        user: s.user ? userMap.get(String(s.user)) || s.user : null,
+        section: s.section ? sectionMap.get(String(s.section)) || s.section : null,
+        department: s.department ? deptMap.get(String(s.department)) || s.department : null,
+      },
+    ])
+  );
+
+  const teacherMap = new Map(
+    teachers.map((t) => [
+      String(t._id),
+      {
+        ...t,
+        user: t.user ? userMap.get(String(t.user)) || t.user : null,
+      },
+    ])
+  );
+
+  const mapUser = (val) => (val ? userMap.get(String(val._id || val)) || val : null);
+
+  return list.map((leave) =>
+    attachLeaveVirtuals({
+      ...leave,
+      applicant: mapUser(leave.applicant),
+      student: leave.student ? studentMap.get(String(leave.student._id || leave.student)) || leave.student : null,
+      teacher: leave.teacher ? teacherMap.get(String(leave.teacher._id || leave.teacher)) || leave.teacher : null,
+      tg: leave.tg ? teacherMap.get(String(leave.tg._id || leave.tg)) || leave.tg : null,
+      tgReview: leave.tgReview
+        ? { ...leave.tgReview, reviewedBy: mapUser(leave.tgReview.reviewedBy) }
+        : leave.tgReview,
+      finalReview: leave.finalReview
+        ? { ...leave.finalReview, reviewedBy: mapUser(leave.finalReview.reviewedBy) }
+        : leave.finalReview,
+    })
+  );
+};
 
 const syncLeaveBestEffort = async (leaveId, action) => {
   try {
@@ -35,13 +157,22 @@ const syncLeaveBestEffort = async (leaveId, action) => {
   }
 };
 
-export const rejectOverdueLeaves = async (today = getTodayIST(), now = new Date()) => {
+export const rejectOverdueLeaves = async (todayArg = null, nowArg = null) => {
+  const isDefaultCall = todayArg === null && nowArg === null;
+  if (isDefaultCall && Date.now() - lastOverdueLeaveScanAt < OVERDUE_LEAVE_SCAN_COOLDOWN_MS) {
+    return 0;
+  }
+  const today = todayArg || getTodayIST();
+  const now = nowArg || new Date();
   const filter = {
     status: { $in: EXPIRED_LEAVE_STATUSES },
     endDate: { $lt: today },
     'finalReview.reviewedAt': { $exists: false },
   };
   const overdueLeave = await LeaveApplication.exists(filter);
+  if (isDefaultCall) {
+    lastOverdueLeaveScanAt = Date.now();
+  }
   if (!overdueLeave) return 0;
 
   const result = await LeaveApplication.updateMany(
@@ -265,15 +396,17 @@ export const getMyLeaves = async (userId, query) => {
     }
   }
 
-  const [leaves, total] = await Promise.all([
+  const [rawLeaves, total] = await Promise.all([
     LeaveApplication.find(filter)
-      .populate('tg', 'designation employeeId')
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     LeaveApplication.countDocuments(filter),
   ]);
+  const leaves = await hydrateLeaves(rawLeaves);
 
   return {
     leaves,
@@ -282,7 +415,7 @@ export const getMyLeaves = async (userId, query) => {
 };
 
 export const getTGLeaveQueue = async (user, query) => {
-  await rejectOverdueLeaves();
+  void rejectOverdueLeaves().catch(() => {});
   if (!user.isTG || !user.teacherId) {
     throw ApiError.forbidden('Only Tutor Guardians can access this queue');
   }
@@ -315,21 +448,17 @@ export const getTGLeaveQueue = async (user, query) => {
     filter.status = 'PENDING';
   }
 
-  const [leaves, total] = await Promise.all([
+  const [rawLeaves, total] = await Promise.all([
     LeaveApplication.find(filter)
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code' },
-        ],
-      })
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     LeaveApplication.countDocuments(filter),
   ]);
+  const leaves = await hydrateLeaves(rawLeaves);
 
   return {
     leaves,
@@ -338,7 +467,7 @@ export const getTGLeaveQueue = async (user, query) => {
 };
 
 export const getHODLeaveQueue = async (query = {}, user = null) => {
-  await rejectOverdueLeaves();
+  void rejectOverdueLeaves().catch(() => {});
   const { page, limit, skip } = parsePagination(query);
   const conditions = [];
 
@@ -447,32 +576,17 @@ export const getHODLeaveQueue = async (query = {}, user = null) => {
 
   const filter = conditions.length > 0 ? { $and: conditions } : {};
 
-  const [leaves, total] = await Promise.all([
+  const [rawLeaves, total] = await Promise.all([
     LeaveApplication.find(filter)
-      .populate('applicant', 'name email role phone')
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate({
-        path: 'teacher',
-        populate: { path: 'user', select: 'name email phone' },
-      })
-      .populate({
-        path: 'tg',
-        populate: { path: 'user', select: 'name email phone' },
-      })
-      .populate('finalReview.reviewedBy', 'name email')
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     LeaveApplication.countDocuments(filter),
   ]);
+  const leaves = await hydrateLeaves(rawLeaves);
 
   return {
     leaves,
@@ -481,7 +595,7 @@ export const getHODLeaveQueue = async (query = {}, user = null) => {
 };
 
 export const getTGRecommendationsHistory = async (query = {}, user = null) => {
-  await rejectOverdueLeaves();
+  void rejectOverdueLeaves().catch(() => {});
   const { page, limit, skip } = parsePagination(query);
   const conditions = [];
 
@@ -545,33 +659,17 @@ export const getTGRecommendationsHistory = async (query = {}, user = null) => {
 
   const filter = conditions.length > 0 ? { $and: conditions } : {};
 
-  const [leaves, total] = await Promise.all([
+  const [rawLeaves, total] = await Promise.all([
     LeaveApplication.find(filter)
-      .populate('applicant', 'name email role phone profileImage')
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone profileImage' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate({
-        path: 'teacher',
-        populate: { path: 'user', select: 'name email phone' },
-      })
-      .populate({
-        path: 'tg',
-        populate: { path: 'user', select: 'name email phone' },
-      })
-      .populate('tgReview.reviewedBy', 'name email role')
-      .populate('finalReview.reviewedBy', 'name email role')
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ updatedAt: -1, createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     LeaveApplication.countDocuments(filter),
   ]);
+  const leaves = await hydrateLeaves(rawLeaves);
 
   return {
     leaves,
@@ -580,7 +678,7 @@ export const getTGRecommendationsHistory = async (query = {}, user = null) => {
 };
 
 export const getAdminLeaveQueue = async (query) => {
-  await rejectOverdueLeaves();
+  void rejectOverdueLeaves().catch(() => {});
   const { page, limit, skip } = parsePagination(query);
   const filter = {
     applicantRole: 'HOD',
@@ -593,6 +691,7 @@ export const getAdminLeaveQueue = async (query) => {
 
   const [leaves, total] = await Promise.all([
     LeaveApplication.find(filter)
+      .select('-history -attachments.url -attachments.backupUrl')
       .populate('applicant', 'name email phone')
       .populate({
         path: 'teacher',

@@ -60,6 +60,7 @@ export default function StudentMyRequests() {
   const [requests, setRequests] = useState([]);
   const [leaves, setLeaves] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [selectedSanction, setSelectedSanction] = useState(null);
   const [selectedDetailItem, setSelectedDetailItem] = useState(null);
 
@@ -75,14 +76,28 @@ export default function StudentMyRequests() {
 
   const fetchData = async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const [conRes, leaveRes] = await Promise.allSettled([
         considerationApi.getMine(),
         leaveApi.getMine(),
       ]);
 
+      const errors = [];
       const conList = conRes.status === 'fulfilled' ? conRes.value?.data || [] : [];
+      if (conRes.status === 'rejected') {
+        errors.push(conRes.reason?.message || 'Could not load attendance considerations');
+      }
       const leaveList = leaveRes.status === 'fulfilled' ? leaveRes.value?.data || [] : [];
+      if (leaveRes.status === 'rejected') {
+        errors.push(leaveRes.reason?.message || 'Could not load leave applications');
+      }
+
+      if (errors.length > 0 && conList.length === 0 && leaveList.length === 0) {
+        setLoadError(errors.join(' • '));
+      } else if (errors.length > 0) {
+        setLoadError(`Partial load warning: ${errors.join(' • ')}`);
+      }
 
       setRequests(conList);
       setLeaves(leaveList);
@@ -412,6 +427,21 @@ export default function StudentMyRequests() {
           4. APPLICATION CARDS LIST (Screen 17 & Screen 18 Design)
           ======================================================================= */}
       <div className="flex flex-col gap-4">
+        {loadError && (
+          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-rose-700 text-xs sm:text-sm font-semibold">
+              <AlertCircle className="size-4 shrink-0" />
+              <span>{loadError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchData}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         {loading ? (
           <div className="p-12 text-center bg-card rounded-xl border border-border">
             <Clock className="size-8 mx-auto text-muted-foreground/60 animate-spin mb-3" />
@@ -419,7 +449,7 @@ export default function StudentMyRequests() {
               Loading requests and applications...
             </p>
           </div>
-        ) : displayedItems.length === 0 ? (
+        ) : displayedItems.length === 0 && !loadError ? (
           <div className="p-12 text-center bg-card rounded-xl border border-border">
             <Clock className="size-8 mx-auto text-muted-foreground/40 mb-3" />
             <h3 className="text-sm font-bold text-foreground m-0">No Applications Found</h3>

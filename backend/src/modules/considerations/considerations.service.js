@@ -17,14 +17,141 @@ import { syncConsiderationToSheet } from './considerations.sheet.js';
 
 const EXPIRED_CONSIDERATION_STATUSES = ['PENDING', 'RECOMMENDED_BY_TG', 'APPLIED'];
 const EXPIRY_REMARKS = 'Automatically rejected because the consideration date passed without an HOD decision.';
+const OVERDUE_SCAN_COOLDOWN_MS = 60 * 1000;
+let lastOverdueConsiderationScanAt = 0;
 
-export const rejectOverdueConsiderations = async (today = getTodayIST(), now = new Date()) => {
+const collectId = (value, set) => {
+  if (!value) return;
+  const id = value._id ? String(value._id) : String(value);
+  if (id && id !== '[object Object]') set.add(id);
+};
+
+export const hydrateConsiderations = async (rawRequests = []) => {
+  if (!Array.isArray(rawRequests) || rawRequests.length === 0) return [];
+  const list = rawRequests.map((doc) => (typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc }));
+
+  const studentIds = new Set();
+  const teacherIds = new Set();
+  const userIds = new Set();
+
+  for (const req of list) {
+    collectId(req.student, studentIds);
+    collectId(req.groupLeader, studentIds);
+    (req.groupMembers || []).forEach((id) => collectId(id, studentIds));
+    (req.sectionStudents || []).forEach((id) => collectId(id, studentIds));
+    (req.studentAudits || []).forEach((audit) => {
+      collectId(audit?.student, studentIds);
+      collectId(audit?.auditedBy, userIds);
+    });
+    collectId(req.tg, teacherIds);
+    collectId(req.tgReview?.reviewedBy, userIds);
+    collectId(req.hodReview?.reviewedBy, userIds);
+  }
+
+  const [students, teachers] = await Promise.all([
+    studentIds.size > 0
+      ? Student.find({ _id: { $in: [...studentIds] } })
+          .select('user section department rollNumber enrollmentNumber semester year')
+          .lean()
+      : [],
+    teacherIds.size > 0
+      ? Teacher.find({ _id: { $in: [...teacherIds] } })
+          .select('user designation employeeId department')
+          .lean()
+      : [],
+  ]);
+
+  const sectionIds = new Set();
+  const departmentIds = new Set();
+  students.forEach((s) => {
+    collectId(s.user, userIds);
+    collectId(s.section, sectionIds);
+    collectId(s.department, departmentIds);
+  });
+  teachers.forEach((t) => {
+    collectId(t.user, userIds);
+  });
+
+  const [users, sections, departments] = await Promise.all([
+    userIds.size > 0
+      ? User.find({ _id: { $in: [...userIds] } }).select('name email phone role profileImage').lean()
+      : [],
+    sectionIds.size > 0
+      ? Section.find({ _id: { $in: [...sectionIds] } }).select('name code year semester').lean()
+      : [],
+    departmentIds.size > 0
+      ? Department.find({ _id: { $in: [...departmentIds] } }).select('name code').lean()
+      : [],
+  ]);
+
+  const userMap = new Map(users.map((u) => [String(u._id), u]));
+  const sectionMap = new Map(sections.map((s) => [String(s._id), s]));
+  const deptMap = new Map(departments.map((d) => [String(d._id), d]));
+
+  const studentMap = new Map(
+    students.map((s) => [
+      String(s._id),
+      {
+        ...s,
+        user: s.user ? userMap.get(String(s.user)) || s.user : null,
+        section: s.section ? sectionMap.get(String(s.section)) || s.section : null,
+        department: s.department ? deptMap.get(String(s.department)) || s.department : null,
+      },
+    ])
+  );
+
+  const teacherMap = new Map(
+    teachers.map((t) => [
+      String(t._id),
+      {
+        ...t,
+        user: t.user ? userMap.get(String(t.user)) || t.user : null,
+      },
+    ])
+  );
+
+  const mapStudent = (val) => (val ? studentMap.get(String(val._id || val)) || val : null);
+  const mapUser = (val) => (val ? userMap.get(String(val._id || val)) || val : null);
+
+  return list.map((req) => ({
+    ...req,
+    student: mapStudent(req.student),
+    groupLeader: mapStudent(req.groupLeader),
+    groupMembers: Array.isArray(req.groupMembers) ? req.groupMembers.map(mapStudent) : [],
+    sectionStudents: Array.isArray(req.sectionStudents) ? req.sectionStudents.map(mapStudent) : [],
+    tg: req.tg ? teacherMap.get(String(req.tg._id || req.tg)) || req.tg : null,
+    tgReview: req.tgReview
+      ? { ...req.tgReview, reviewedBy: mapUser(req.tgReview.reviewedBy) }
+      : req.tgReview,
+    hodReview: req.hodReview
+      ? { ...req.hodReview, reviewedBy: mapUser(req.hodReview.reviewedBy) }
+      : req.hodReview,
+    studentAudits: Array.isArray(req.studentAudits)
+      ? req.studentAudits.map((audit) => ({
+          ...audit,
+          student: mapStudent(audit.student),
+          auditedBy: mapUser(audit.auditedBy),
+        }))
+      : [],
+  }));
+};
+
+export const rejectOverdueConsiderations = async (todayArg = null, nowArg = null) => {
+  const isDefaultCall = todayArg === null && nowArg === null;
+  if (isDefaultCall && Date.now() - lastOverdueConsiderationScanAt < OVERDUE_SCAN_COOLDOWN_MS) {
+    return 0;
+  }
+  const today = todayArg || getTodayIST();
+  const now = nowArg || new Date();
   const filter = {
     status: { $in: EXPIRED_CONSIDERATION_STATUSES },
     endDate: { $lt: today },
     'hodReview.decision': { $nin: ['APPROVE', 'APPROVED', 'REJECT', 'REJECTED'] },
   };
   const overdueRequest = await ConsiderationRequest.exists(filter);
+  if (isDefaultCall) {
+    lastOverdueConsiderationScanAt = Date.now();
+  }
   if (!overdueRequest) return 0;
 
   const result = await ConsiderationRequest.updateMany(
@@ -461,6 +588,7 @@ export const getStudentConsiderations = async (userId, query) => {
 
   const [result] = await ConsiderationRequest.aggregate([
     { $match: filter },
+    { $project: { history: 0, 'attachments.url': 0, 'attachments.backupUrl': 0 } },
     { $sort: { createdAt: -1, _id: -1 } },
     {
       $group: {
@@ -497,42 +625,7 @@ export const getStudentConsiderations = async (userId, query) => {
   ]);
   const rawRequests = result?.data || [];
   const total = result?.count?.[0]?.total || 0;
-  const requests = await ConsiderationRequest.populate(rawRequests, [
-    { path: 'tg', select: 'designation employeeId' },
-    {
-      path: 'student',
-      populate: [
-        { path: 'user', select: 'name email phone' },
-        { path: 'section', select: 'name code year semester' },
-      ],
-    },
-    {
-      path: 'groupMembers',
-      populate: [
-        { path: 'user', select: 'name email phone' },
-        { path: 'section', select: 'name code year semester' },
-      ],
-    },
-    {
-      path: 'sectionStudents',
-      populate: [
-        { path: 'user', select: 'name email phone' },
-        { path: 'section', select: 'name code year semester' },
-      ],
-    },
-    {
-      path: 'groupLeader',
-      populate: [{ path: 'user', select: 'name email' }],
-    },
-    {
-      path: 'studentAudits.student',
-      populate: [
-        { path: 'user', select: 'name email phone' },
-        { path: 'section', select: 'name code year semester' },
-      ],
-    },
-    { path: 'studentAudits.auditedBy', select: 'name role' },
-  ]);
+  const requests = await hydrateConsiderations(rawRequests);
 
   return {
     requests,
@@ -575,47 +668,17 @@ export const getTGQueue = async (user, query) => {
     filter.status = 'PENDING';
   }
 
-  const [requests, total] = await Promise.all([
+  const [rawRequests, total] = await Promise.all([
     ConsiderationRequest.find(filter)
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate({
-        path: 'groupMembers',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate({
-        path: 'sectionStudents',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate({
-        path: 'groupLeader',
-        populate: [{ path: 'user', select: 'name email' }],
-      })
-      .populate({
-        path: 'studentAudits.student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate('studentAudits.auditedBy', 'name role')
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     ConsiderationRequest.countDocuments(filter),
   ]);
+  const requests = await hydrateConsiderations(rawRequests);
 
   return {
     requests,
@@ -624,7 +687,7 @@ export const getTGQueue = async (user, query) => {
 };
 
 export const getHODQueue = async (query = {}, user = null) => {
-  await rejectOverdueConsiderations();
+  void rejectOverdueConsiderations().catch(() => {});
   const { page, limit, skip } = parsePagination(query);
   const conditions = [];
 
@@ -674,55 +737,17 @@ export const getHODQueue = async (query = {}, user = null) => {
 
   const filter = conditions.length > 0 ? { $and: conditions } : {};
 
-  const [requests, total] = await Promise.all([
+  const [rawRequests, total] = await Promise.all([
     ConsiderationRequest.find(filter)
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate({
-        path: 'groupMembers',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate({
-        path: 'sectionStudents',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate({
-        path: 'groupLeader',
-        populate: [{ path: 'user', select: 'name email' }],
-      })
-      .populate({
-        path: 'tg',
-        populate: { path: 'user', select: 'name email phone' },
-      })
-      .populate('tgReview.reviewedBy', 'name email role')
-      .populate({
-        path: 'studentAudits.student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate('studentAudits.auditedBy', 'name role')
-      .populate('hodReview.reviewedBy', 'name email')
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     ConsiderationRequest.countDocuments(filter),
   ]);
+  const requests = await hydrateConsiderations(rawRequests);
 
   return {
     requests,
@@ -731,7 +756,7 @@ export const getHODQueue = async (query = {}, user = null) => {
 };
 
 export const getTGRecommendationsHistory = async (query = {}, user = null) => {
-  await rejectOverdueConsiderations();
+  void rejectOverdueConsiderations().catch(() => {});
   const { page, limit, skip } = parsePagination(query);
   const conditions = [];
 
@@ -797,55 +822,17 @@ export const getTGRecommendationsHistory = async (query = {}, user = null) => {
 
   const filter = conditions.length > 0 ? { $and: conditions } : {};
 
-  const [requests, total] = await Promise.all([
+  const [rawRequests, total] = await Promise.all([
     ConsiderationRequest.find(filter)
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone profileImage' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate({
-        path: 'groupMembers',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate({
-        path: 'sectionStudents',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate({
-        path: 'groupLeader',
-        populate: [{ path: 'user', select: 'name email' }],
-      })
-      .populate({
-        path: 'tg',
-        populate: { path: 'user', select: 'name email phone' },
-      })
-      .populate('tgReview.reviewedBy', 'name email role')
-      .populate('hodReview.reviewedBy', 'name email role')
-      .populate({
-        path: 'studentAudits.student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-        ],
-      })
-      .populate('studentAudits.auditedBy', 'name role')
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ updatedAt: -1, createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     ConsiderationRequest.countDocuments(filter),
   ]);
+  const requests = await hydrateConsiderations(rawRequests);
 
   return {
     requests,

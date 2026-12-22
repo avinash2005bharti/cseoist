@@ -10,6 +10,8 @@ import Department from '../../models/Department.js';
 import User from '../../models/User.js';
 import { parsePagination, buildPaginationMeta } from '../../utils/pagination.js';
 import { getTodayIST } from '../../utils/dates.js';
+import { hydrateConsiderations } from '../considerations/considerations.service.js';
+import { hydrateLeaves } from '../leaves/leaves.service.js';
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -456,33 +458,17 @@ export const getConsiderationsReport = async (query = {}, user = null) => {
     }
   }
 
-  const [requests, total] = await Promise.all([
+  const [rawRequests, total] = await Promise.all([
     ConsiderationRequest.find(filter)
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate({
-        path: 'groupMembers',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate('studentAudits.student', 'name rollNumber enrollmentNumber')
-      .populate({ path: 'tg', populate: { path: 'user', select: 'name email phone' } })
-      .populate('hodReview.reviewedBy', 'name email')
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     ConsiderationRequest.countDocuments(filter),
   ]);
+  const requests = await hydrateConsiderations(rawRequests);
 
   return {
     requests,
@@ -527,26 +513,17 @@ export const getLeavesReport = async (query = {}, user = null) => {
   if (query.type && query.type !== 'ALL') filter.leaveType = query.type.toUpperCase();
   applyDateFilter(filter, query);
 
-  const [leaves, total] = await Promise.all([
+  const [rawLeaves, total] = await Promise.all([
     LeaveApplication.find(filter)
-      .populate('applicant', 'name email role phone')
-      .populate({
-        path: 'student',
-        populate: [
-          { path: 'user', select: 'name email phone' },
-          { path: 'section', select: 'name code year semester' },
-          { path: 'department', select: 'name code' },
-        ],
-      })
-      .populate({ path: 'teacher', populate: { path: 'user', select: 'name email phone' } })
-      .populate({ path: 'tg', populate: { path: 'user', select: 'name email phone' } })
-      .populate('finalReview.reviewedBy', 'name email')
+      .select('-history -attachments.url -attachments.backupUrl')
       .skip(skip)
       .limit(limit)
       .sort({ createdAt: -1 })
-      .allowDiskUse(true),
+      .allowDiskUse(true)
+      .lean(),
     LeaveApplication.countDocuments(filter),
   ]);
+  const leaves = await hydrateLeaves(rawLeaves);
 
   return {
     leaves,

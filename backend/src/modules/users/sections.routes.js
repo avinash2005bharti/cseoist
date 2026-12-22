@@ -110,7 +110,7 @@ router.get(
       if (g.section) groupMap.set(g.section.toString(), g);
     });
 
-    const enriched = sections.map((sec) => {
+    const rawEnriched = sections.map((sec) => {
       const g = groupMap.get(sec._id.toString());
       return {
         ...sec.toObject(),
@@ -123,7 +123,37 @@ router.get(
       };
     });
 
-    return sendSuccess(res, enriched);
+    // Guard against legacy duplicate sections with the same logical identity in the same department & semester
+    const dedupMap = new Map();
+    const scoreSection = (sec) => {
+      let score = 0;
+      if ((sec.studentCount || 0) > 0) score += 100;
+      if (sec.activeMentorGroup) score += 20;
+      if (/-S(?:EM)?\d+$/i.test(sec.code || '') && !/YEAR/i.test(sec.code || '')) score += 10;
+      if (/^Section\s+[A-Z]$/i.test(sec.name || '')) score += 5;
+      return score;
+    };
+
+    for (const sec of rawEnriched) {
+      const deptKey = (sec.department?._id || sec.department || '').toString();
+      const identity = getSectionIdentity(sec) || sec.code || sec._id.toString();
+      const dedupKey = `${deptKey}:${sec.semester}:${identity}`;
+      const existing = dedupMap.get(dedupKey);
+      if (!existing) {
+        dedupMap.set(dedupKey, sec);
+      } else {
+        const preferred = scoreSection(sec) > scoreSection(existing) ? sec : existing;
+        const secondary = preferred === sec ? existing : sec;
+        dedupMap.set(dedupKey, {
+          ...preferred,
+          studentCount: (preferred.studentCount || 0) + (secondary.studentCount || 0),
+          mismatchedSemesterCount:
+            (preferred.mismatchedSemesterCount || 0) + (secondary.mismatchedSemesterCount || 0),
+        });
+      }
+    }
+
+    return sendSuccess(res, Array.from(dedupMap.values()));
   })
 );
 
@@ -267,7 +297,28 @@ router.patch(
     if (name && typeof name === 'string') {
       const cleanName = name.replace(/^Section\s*/i, '').trim();
       if (cleanName) {
-        section.name = `Section ${cleanName}`;
+        const candidateName = `Section ${cleanName}`;
+        const parsedLetter = getSectionLetter({ name: candidateName, code: cleanName });
+        const normalizedName = parsedLetter ? `Section ${parsedLetter}` : candidateName;
+
+        const sameSemSections = await Section.find({
+          _id: { $ne: section._id },
+          department: secDeptId,
+          semester: section.semester,
+        }).lean();
+        const targetIdentity = getSectionIdentity({ name: normalizedName, code: cleanName });
+        const duplicate = sameSemSections.find(
+          (cand) =>
+            (targetIdentity && getSectionIdentity(cand) === targetIdentity) ||
+            String(cand.name || '').trim().toUpperCase() === normalizedName.toUpperCase()
+        );
+        if (duplicate) {
+          throw ApiError.conflict(
+            `Section ${targetIdentity || normalizedName} already exists in Semester ${section.semester} (${duplicate.code}).`
+          );
+        }
+
+        section.name = normalizedName;
       }
     }
 

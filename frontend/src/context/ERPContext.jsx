@@ -267,7 +267,7 @@ export function ERPProvider({ children }) {
 
     const socketOptions = {
       auth: { token: getAuthToken() },
-      transports: ['polling', 'websocket'],
+      transports: ['websocket', 'polling'],
       reconnectionAttempts: 5,
     };
     const primarySocketUrl = activeSocketBackendUrl || getActiveBackendUrl();

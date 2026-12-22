@@ -6,6 +6,7 @@ import Student from '../models/Student.js';
 import Teacher from '../models/Teacher.js';
 import MentorGroup from '../models/MentorGroup.js';
 import teacherPasscodeService from '../modules/auth/teacherPasscode.service.js';
+import { getCachedAuthUser, setCachedAuthUser } from '../utils/fastCache.js';
 
 export const auth = async (req, res, next) => {
   try {
@@ -64,13 +65,23 @@ export const auth = async (req, res, next) => {
       return next();
     }
 
-    const user = await User.findById(decoded.id);
+    const cachedUser = getCachedAuthUser(decoded.id);
+    if (cachedUser) {
+      req.user = { ...cachedUser };
+      return next();
+    }
+
+    const user = await User.findById(
+      decoded.id,
+      '_id name email role mustChangePassword isActive',
+      { lean: true }
+    );
     if (!user || !user.isActive) {
       return next(ApiError.unauthenticated('User account not found or deactivated'));
     }
 
     // Attach basic user info
-    req.user = {
+    const resolvedUser = {
       _id: user._id,
       id: user._id.toString(),
       name: user.name,
@@ -86,29 +97,44 @@ export const auth = async (req, res, next) => {
 
     // If TEACHER or HOD, check Teacher profile and TG mentor status
     if (user.role === 'TEACHER' || user.role === 'HOD') {
-      const teacherProfile = await Teacher.findOne({ user: user._id });
+      const teacherProfile = await Teacher.findOne(
+        { user: user._id },
+        '_id department',
+        { lean: true }
+      );
       if (teacherProfile) {
-        req.user.teacherId = teacherProfile._id.toString();
-        req.user.departmentId = teacherProfile.department ? teacherProfile.department.toString() : null;
+        resolvedUser.teacherId = teacherProfile._id.toString();
+        resolvedUser.departmentId = teacherProfile.department ? teacherProfile.department.toString() : null;
 
         // Check if teacher leads an active MentorGroup
-        const activeGroup = await MentorGroup.findOne({ tg: teacherProfile._id, isActive: true });
+        const activeGroup = await MentorGroup.findOne(
+          { tg: teacherProfile._id, isActive: true },
+          '_id',
+          { lean: true }
+        );
         if (activeGroup) {
-          req.user.isTG = true;
-          req.user.mentorGroupId = activeGroup._id.toString();
+          resolvedUser.isTG = true;
+          resolvedUser.mentorGroupId = activeGroup._id.toString();
         }
       }
     }
 
     // If STUDENT, attach student profile
     if (user.role === 'STUDENT') {
-      const studentProfile = await Student.findOne({ user: user._id });
+      const studentProfile = await Student.findOne(
+        { user: user._id },
+        '_id department mentorGroup',
+        { lean: true }
+      );
       if (studentProfile) {
-        req.user.studentId = studentProfile._id.toString();
-        req.user.departmentId = studentProfile.department ? studentProfile.department.toString() : null;
-        req.user.mentorGroupId = studentProfile.mentorGroup ? studentProfile.mentorGroup.toString() : null;
+        resolvedUser.studentId = studentProfile._id.toString();
+        resolvedUser.departmentId = studentProfile.department ? studentProfile.department.toString() : null;
+        resolvedUser.mentorGroupId = studentProfile.mentorGroup ? studentProfile.mentorGroup.toString() : null;
       }
     }
+
+    setCachedAuthUser(decoded.id, resolvedUser);
+    req.user = { ...resolvedUser };
 
     next();
   } catch (error) {

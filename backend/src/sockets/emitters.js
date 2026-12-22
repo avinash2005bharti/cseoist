@@ -1,4 +1,5 @@
 import { getIO } from './index.js';
+import { invalidateResponseCache } from '../utils/fastCache.js';
 
 export const emitToUser = (userId, event, payload) => {
   const io = getIO();
@@ -22,6 +23,7 @@ export const emitToTG = (teacherId, event, payload) => {
 };
 
 export const emitNotification = (userId, notification) => {
+  invalidateResponseCache(['notifications']);
   emitToUser(userId, 'new_notification', {
     id: notification._id || notification.id,
     title: notification.title,
@@ -33,6 +35,7 @@ export const emitNotification = (userId, notification) => {
 };
 
 export const emitRequestUpdated = (rooms, payload) => {
+  invalidateResponseCache(['considerations', 'leaves', 'dashboard', 'reports']);
   const io = getIO();
   if (!io) return;
 
@@ -43,6 +46,7 @@ export const emitRequestUpdated = (rooms, payload) => {
 };
 
 export const emitQueueChanged = (scope, kind) => {
+  invalidateResponseCache(['considerations', 'leaves', 'dashboard', 'reports']);
   const io = getIO();
   if (!io) return;
 
@@ -54,6 +58,7 @@ export const emitQueueChanged = (scope, kind) => {
 };
 
 export const emitMaintenanceModeChanged = (payload) => {
+  invalidateResponseCache(['settings']);
   const io = getIO();
   if (io) {
     io.emit('maintenance_mode_changed', payload);

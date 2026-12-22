@@ -140,8 +140,10 @@ leaveApplicationSchema.virtual('periodTiming').get(function () {
 });
 
 leaveApplicationSchema.index({ applicant: 1, startDate: 1 });
+leaveApplicationSchema.index({ student: 1, createdAt: -1 });
 leaveApplicationSchema.index({ tg: 1, status: 1 });
 leaveApplicationSchema.index({ status: 1, createdAt: 1 });
+leaveApplicationSchema.index({ status: 1, endDate: 1 });
 leaveApplicationSchema.index({ createdAt: -1 });
 leaveApplicationSchema.index({ updatedAt: -1, createdAt: -1 });
 
